@@ -1,9 +1,9 @@
 package com.tudou.agent.wiki.dto;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
-
 /**
  * Wiki 摄取/重建结果。
+ *
+ * <p>字段以 camelCase 序列化，与前端 {@code app.js} 中 {@code result.sourceCount} 等访问保持一致。</p>
  *
  * @param status 处理状态，常见值为 ok、skipped、failed。
  * @param message 面向前端的简短说明。
@@ -16,10 +16,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 public record WikiIngestResult(
         String status,
         String message,
-        @JsonProperty("source_count") int sourceCount,
-        @JsonProperty("wiki_page_count") int wikiPageCount,
-        @JsonProperty("indexed_document_count") int indexedDocumentCount,
+        int sourceCount,
+        int wikiPageCount,
+        int indexedDocumentCount,
         boolean skipped,
-        @JsonProperty("log_entry") String logEntry
+        String logEntry
 ) {
 }

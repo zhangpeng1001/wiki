@@ -1,12 +1,13 @@
 package com.tudou.agent.wiki.dto;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
-
 /**
  * 问答、检索、方案编排中的来源引用。
  *
  * <p>旧系统只展示向量 chunk 的文件名和分数；LLM Wiki 版把来源升级为“Wiki 页面 + 原 PDF + 页码/部分”。
  * 这样用户既能看到模型参考了哪篇知识页，也能回到原始 PDF 事实来源核验。</p>
+ *
+ * <p>字段以 camelCase 序列化，与前端 {@code app.js} 中 {@code renderSources} 的
+ * {@code s.pageId}、{@code s.fileName}、{@code s.partNumber} 等访问保持一致。</p>
  *
  * @param position 来源排序，从 1 开始。
  * @param pageId Wiki 页面稳定 ID。
@@ -20,12 +21,12 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  */
 public record SourceRef(
         int position,
-        @JsonProperty("page_id") String pageId,
+        String pageId,
         String title,
-        @JsonProperty("file_name") String fileName,
-        @JsonProperty("file_path") String filePath,
-        @JsonProperty("part_number") Integer partNumber,
-        @JsonProperty("page_number") Integer pageNumber,
+        String fileName,
+        String filePath,
+        Integer partNumber,
+        Integer pageNumber,
         Double score,
         String preview
 ) {

@@ -2,13 +2,13 @@ package com.tudou.agent.wiki.dto;
 
 import java.util.List;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
-
 /**
  * 质检平台预定义检查项。
  *
  * <p>方案编排时 LLM 只能从该白名单中选择 {@code checkCode}，服务端会再次校验并过滤非法值，
  * 避免模型凭空创造平台不存在的检查项。</p>
+ *
+ * <p>字段以 camelCase 序列化，与前端 {@code app.js} 中 {@code i.paramNames} 等访问保持一致。</p>
  *
  * @param checkCode 检查项唯一编码。
  * @param checkName 检查项中文名称。
@@ -25,6 +25,6 @@ public record CheckItemDto(
         String checkObjType,
         String checkParam,
         String checkRequestUrl,
-        @JsonProperty("param_names") List<String> paramNames
+        List<String> paramNames
 ) {
 }

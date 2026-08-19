@@ -2,10 +2,11 @@ package com.tudou.agent.wiki.dto;
 
 import java.time.Instant;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
-
 /**
  * Wiki 页面列表展示对象。
+ *
+ * <p>字段以 camelCase 序列化，与前端 {@code app.js} 中 {@code renderWikiPages} 的
+ * {@code p.partNumber} 和 {@code viewWikiPage} 的 {@code detail.info.partNumber} 等访问保持一致。</p>
  *
  * @param id 页面稳定 ID，通常来自相对路径去扩展名后的 slug。
  * @param title Markdown 一级标题或文件名兜底。
@@ -22,8 +23,8 @@ public record WikiPageInfo(
         String category,
         String path,
         String summary,
-        @JsonProperty("source_count") int sourceCount,
-        @JsonProperty("part_number") Integer partNumber,
-        @JsonProperty("last_modified") Instant lastModified
+        int sourceCount,
+        Integer partNumber,
+        Instant lastModified
 ) {
 }

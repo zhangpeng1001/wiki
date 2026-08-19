@@ -123,11 +123,17 @@ async function refreshStatus() {
 document.getElementById('btn-refresh').addEventListener('click', refreshStatus);
 
 // 摄取 / 重建
+// 后端 /api/wiki/ingest 为 POST 方法（变更性操作），rebuild 通过 query 参数传递
 async function doIngest(rebuild) {
   const resultEl = document.querySelector('#tab-quickstart .result-block') || document.getElementById('qs-result');
   setLoading(resultEl, rebuild ? '重建中（编译 PDF → Wiki → 索引）...' : '摄取中...');
   try {
-    const result = await getJSON('/api/wiki/ingest?rebuild=' + rebuild);
+    const resp = await fetch('/api/wiki/ingest?rebuild=' + rebuild, { method: 'POST' });
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`HTTP ${resp.status}: ${text}`);
+    }
+    const result = await resp.json();
     resultEl.innerHTML = `<div class="alert alert-ok"><b>${rebuild ? '重建' : '摄取'}完成</b><br>
       状态: ${escapeHtml(result.status)} | 跳过: ${result.skipped}<br>
       PDF: ${result.sourceCount} | Wiki 页: ${result.wikiPageCount} | 索引 chunk: ${result.indexedDocumentCount}<br>
