@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -11,6 +12,16 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import com.tudou.agent.wiki.config.QualityWikiProperties;
@@ -49,17 +60,17 @@ public class WikiGeneratorService {
     private static final Logger log = LoggerFactory.getLogger(WikiGeneratorService.class);
 
     /**
-     * 单份 PDF 喂给 LLM 的最大字符数。超过则截断并在日志中记录，避免超出上下文窗口。
-     */
-    private static final int MAX_PDF_TEXT_FOR_LLM = 16000;
-
-    /**
      * 主题页定义：跨文档概念综合。key=文件名，value=主题标题。
      */
     private static final List<TopicSpec> TOPICS = List.of(
             new TopicSpec("空间基准与坐标系", "综合各规范部分中关于空间基准、坐标系、精度要求的规定"),
             new TopicSpec("质检检查项能力域", "综合各规范部分中涉及的质检检查能力与字段规范要求"),
             new TopicSpec("数据组织与字段规范", "综合各规范部分中关于数据分类、字段定义、属性完整性的规定"));
+
+    /**
+     * 主题页编译时每个来源页允许带入的最大正文长度（避免主题页 prompt 过长）。
+     */
+    private static final int TOPIC_PAGE_BODY_LIMIT = 3000;
 
     private final ChatClient chatClient;
     private final QualityWikiProperties properties;
@@ -75,7 +86,7 @@ public class WikiGeneratorService {
      * <p>流程：</p>
      * <ol>
      *   <li>清空并重建 llm-wiki/ 目录（保证幂等）。</li>
-     *   <li>对每份 PDF 调用 LLM 生成来源页。</li>
+     *   <li>对每份 PDF 调用 LLM 生成来源页（支持 Java 21 虚拟线程并行）。</li>
      *   <li>综合各来源页生成主题页（交叉引用）。</li>
      *   <li>生成 INDEX.md、AGENTS.md，追加 log.md。</li>
      * </ol>
@@ -88,25 +99,31 @@ public class WikiGeneratorService {
         StopWatch stopWatch = new StopWatch("wiki-generate");
         stopWatch.start();
         int totalPages = documents.stream().mapToInt(doc -> doc.pages().size()).sum();
-        log.info("开始编译 LLM Wiki: pdfCount={}, totalPages={}, wikiDir={}, llmEnabled={}",
-                documents.size(), totalPages, wikiDir, properties.isLlmGenerationEnabled());
+        boolean parallel = properties.isParallelSourcePageEnabled();
+        log.info("开始编译 LLM Wiki: pdfCount={}, totalPages={}, wikiDir={}, llmEnabled={}, parallel={}",
+                documents.size(), totalPages, wikiDir, properties.isLlmGenerationEnabled(), parallel);
 
         // 1. 清空并重建 wiki 目录，保证每次编译结果幂等。
         resetWikiDir(wikiDir);
 
         List<WikiPage> pages = new ArrayList<>();
 
-        // 2. 编译来源页：每份 PDF 一个页面。
-        for (StandardDocument doc : documents) {
-            try {
-                WikiPage page = generateSourcePage(doc, wikiDir);
-                pages.add(page);
-            } catch (Exception ex) {
-                // 单页失败不阻断整体流程，记录错误后继续其余 PDF。
-                log.error("来源页编译失败，跳过该 PDF: fileName={}, part={}, error={}",
-                        doc.part().fileName(), doc.part().partNumber(), ex.getMessage(), ex);
+        // 2. 编译来源页：每份 PDF 一个页面（支持并行）。
+        if (parallel && documents.size() > 1) {
+            pages.addAll(generateSourcePagesParallel(documents, wikiDir));
+        } else {
+            for (StandardDocument doc : documents) {
+                try {
+                    WikiPage page = generateSourcePage(doc, wikiDir);
+                    pages.add(page);
+                } catch (Exception ex) {
+                    log.error("来源页编译失败，跳过该 PDF: fileName={}, part={}, error={}",
+                            doc.part().fileName(), doc.part().partNumber(), ex.getMessage(), ex);
+                }
             }
         }
+        // 保持来源页按部分编号有序（并行结果顺序不确定）。
+        pages.sort(Comparator.comparing(p -> p.partNumber() == null ? Integer.MAX_VALUE : p.partNumber()));
 
         // 3. 编译主题页：综合跨文档概念，建立交叉引用网络。
         for (TopicSpec topic : TOPICS) {
@@ -130,6 +147,65 @@ public class WikiGeneratorService {
     }
 
     // ------------------------------------------------------------------
+    // 并行编译：基于 Java 21 虚拟线程，多份 PDF 同时走 LLM 编译链路
+    // ------------------------------------------------------------------
+
+    /**
+     * 使用虚拟线程并行编译多份来源页。单个 PDF 失败不影响其他，异常会被捕获并记录。
+     *
+     * @return 成功生成的 WikiPage 列表（可能少于输入文档数）。
+     */
+    private List<WikiPage> generateSourcePagesParallel(List<StandardDocument> documents, Path wikiDir) {
+        List<WikiPage> result = new ArrayList<>(documents.size());
+        // 虚拟线程池：线程数 = PDF 数，IO 密集场景下虚拟线程开销极低。
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Map<StandardDocument, Future<WikiPage>> futures = new LinkedHashMap<>();
+            AtomicInteger submitted = new AtomicInteger(0);
+            for (StandardDocument doc : documents) {
+                Future<WikiPage> f = executor.submit(() -> {
+                    try {
+                        return generateSourcePage(doc, wikiDir);
+                    } catch (Exception ex) {
+                        log.error("来源页编译失败，跳过该 PDF: fileName={}, part={}, error={}",
+                                doc.part().fileName(), doc.part().partNumber(), ex.getMessage(), ex);
+                        return null;
+                    }
+                });
+                futures.put(doc, f);
+                submitted.incrementAndGet();
+            }
+            log.info("已提交并行来源页编译任务: count={}", submitted.get());
+
+            // 依次收集结果（每个任务自带超时+重试，此处只取完成结果）。
+            for (Map.Entry<StandardDocument, Future<WikiPage>> entry : futures.entrySet()) {
+                try {
+                    // 单任务上限：(超时秒 + 退避等待) * (重试次数+1) + 额外安全余量
+                    long safetyMs = 30_000L;
+                    long timeoutSec = (long) properties.getLlmCallTimeoutSeconds() * (properties.getLlmMaxRetries() + 1)
+                            + TimeUnit.MILLISECONDS.toSeconds((long) properties.getLlmRetryBackoffMs()
+                            * ((1L << Math.max(0, properties.getLlmMaxRetries())) - 1))
+                            + TimeUnit.MILLISECONDS.toSeconds(safetyMs);
+                    WikiPage page = entry.getValue().get(timeoutSec, TimeUnit.SECONDS);
+                    if (page != null) {
+                        result.add(page);
+                    }
+                } catch (TimeoutException ex) {
+                    StandardDocument doc = entry.getKey();
+                    log.error("并行来源页编译总超时，跳过: fileName={}, part={}, timeoutSec={}",
+                            doc.part().fileName(), doc.part().partNumber(), ex.getMessage());
+                    entry.getValue().cancel(true);
+                } catch (ExecutionException | InterruptedException ex) {
+                    StandardDocument doc = entry.getKey();
+                    log.error("并行来源页编译异常，跳过: fileName={}, part={}, error={}",
+                            doc.part().fileName(), doc.part().partNumber(), ex.getMessage(), ex);
+                }
+            }
+        }
+        log.info("并行来源页编译完成: success={}, total={}", result.size(), documents.size());
+        return result;
+    }
+
+    // ------------------------------------------------------------------
     // 来源页编译
     // ------------------------------------------------------------------
 
@@ -144,11 +220,10 @@ public class WikiGeneratorService {
         StandardPart part = doc.part();
         StopWatch stopWatch = new StopWatch("wiki-source-" + part.slug());
         stopWatch.start();
-        String fullText = doc.fullTextWithPageMarkers();
         String markdown;
 
         if (properties.isLlmGenerationEnabled()) {
-            markdown = generateSourcePageByLlm(part, fullText);
+            markdown = generateSourcePageByLlm(doc);
             if (markdown == null || markdown.isBlank()) {
                 log.warn("LLM 返回空内容，降级为抽取式: fileName={}", part.fileName());
                 markdown = generateSourcePageByExtraction(doc);
@@ -174,33 +249,277 @@ public class WikiGeneratorService {
     /**
      * 调用 LLM 把单份 PDF 全文编译为结构化来源页 Markdown。
      *
-     * <p>prompt 指示 LLM 输出 YAML frontmatter + 结构化小节 + 原始来源回溯。
-     * PDF 文本超过 {@link #MAX_PDF_TEXT_FOR_LLM} 时截断并在日志记录。</p>
+     * <p>大文档策略：文本超过 {@code llmChunkSize} 时，以「页」为语义边界切分成多个 chunk，
+     * 每个 chunk 分别编译后再调用 LLM 做一次合并；chunk 内部还会把空文本 chunk 提前丢弃，
+     * 避免无效 LLM 调用。每个 LLM 调用都自带超时 + 指数退避重试保护。</p>
      */
-    private String generateSourcePageByLlm(StandardPart part, String fullText) {
-        String truncated = fullText.length() > MAX_PDF_TEXT_FOR_LLM
-                ? fullText.substring(0, MAX_PDF_TEXT_FOR_LLM)
-                : fullText;
-        if (fullText.length() > MAX_PDF_TEXT_FOR_LLM) {
-            log.warn("PDF 文本超出 LLM 输入上限，已截断: fileName={}, original={}, truncated={}",
-                    part.fileName(), fullText.length(), truncated.length());
+    private String generateSourcePageByLlm(StandardDocument doc) {
+        StandardPart part = doc.part();
+        String fullText = doc.fullTextWithPageMarkers();
+        int chunkSize = Math.max(1000, properties.getLlmChunkSize());
+
+        if (fullText.length() <= chunkSize) {
+            // 小文档：单次编译。
+            String prompt = buildSourcePrompt(part, fullText);
+            log.debug("调用 LLM 编译来源页(单块): part={}, promptChars={}", part.partNumber(), prompt.length());
+            return callLlmWithTimeoutAndRetry("来源页单块 part=" + part.partNumber(), prompt,
+                    properties.getLlmCallTimeoutSeconds(), properties.getLlmMaxRetries(),
+                    properties.getLlmRetryBackoffMs());
         }
 
-        String prompt = buildSourcePrompt(part, truncated);
-        log.debug("调用 LLM 编译来源页: part={}, promptChars={}", part.partNumber(), prompt.length());
+        // —— 大文档：分块 + 逐块编译 + 合并 ——
+        List<String> chunks = splitIntoChunksByPage(doc, chunkSize);
+        log.info("PDF 文本较大，分块编译: part={}, originalChars={}, chunkCount={}, chunkSize={}",
+                part.partNumber(), fullText.length(), chunks.size(), chunkSize);
 
-        try {
-            String content = chatClient.prompt()
-                    .user(prompt)
-                    .call()
-                    .content();
-            log.info("LLM 来源页生成成功: part={}, outputChars={}", part.partNumber(),
-                    content == null ? 0 : content.length());
-            return content;
-        } catch (Exception ex) {
-            log.error("LLM 来源页调用失败，将降级: part={}, error={}", part.partNumber(), ex.getMessage());
+        List<String> chunkResults = new ArrayList<>(chunks.size());
+        for (int i = 0; i < chunks.size(); i++) {
+            String chunk = chunks.get(i);
+            String chunkPrompt = buildChunkSourcePrompt(part, i + 1, chunks.size(), chunk);
+            log.debug("调用 LLM 编译来源页分块: part={}, chunk={}/{}, promptChars={}",
+                    part.partNumber(), i + 1, chunks.size(), chunkPrompt.length());
+            String result = callLlmWithTimeoutAndRetry(
+                    "来源页分块 part=" + part.partNumber() + " chunk=" + (i + 1) + "/" + chunks.size(),
+                    chunkPrompt,
+                    properties.getLlmCallTimeoutSeconds(),
+                    properties.getLlmMaxRetries(),
+                    properties.getLlmRetryBackoffMs());
+            if (result == null || result.isBlank()) {
+                log.warn("来源页分块编译失败，该块将跳过合并: part={}, chunk={}/{}",
+                        part.partNumber(), i + 1, chunks.size());
+                continue;
+            }
+            chunkResults.add(result);
+        }
+
+        if (chunkResults.isEmpty()) {
+            log.error("来源页所有分块均 LLM 调用失败，将降级: part={}", part.partNumber());
             return null;
         }
+
+        // 如果只有 1 块成功，直接返回该块结果，不再二次合并。
+        if (chunkResults.size() == 1) {
+            log.info("来源页仅 1 块成功，直接使用: part={}, outputChars={}",
+                    part.partNumber(), chunkResults.get(0).length());
+            return chunkResults.get(0);
+        }
+
+        // 多块：调用 LLM 合并为统一的来源页。
+        String mergePrompt = buildMergeSourcePrompt(part, chunkResults);
+        log.debug("调用 LLM 合并来源页分块: part={}, chunkResults={}, promptChars={}",
+                part.partNumber(), chunkResults.size(), mergePrompt.length());
+        String merged = callLlmWithTimeoutAndRetry(
+                "来源页合并 part=" + part.partNumber(),
+                mergePrompt,
+                // 合并时允许更大的超时（prompt 更长）
+                (int) (properties.getLlmCallTimeoutSeconds() * 1.5),
+                properties.getLlmMaxRetries(),
+                properties.getLlmRetryBackoffMs());
+
+        if (merged == null || merged.isBlank()) {
+            log.warn("来源页合并失败，退化为拼接各分块正文: part={}", part.partNumber());
+            return mergeChunkResultsByConcatenation(part, chunkResults);
+        }
+        log.info("LLM 来源页合并成功: part={}, outputChars={}", part.partNumber(), merged.length());
+        return merged;
+    }
+
+    /**
+     * 以「页」为语义边界切分文档为若干 chunk，避免把同一页内容切成两半。
+     *
+     * <p>优先保持单页不拆分；若某页本身就超过 chunkSize，则退化为该页内部按字符切分
+     * （但仍标注了页码，LLM 可回溯）。空页会被跳过，避免浪费 LLM 调用。</p>
+     */
+    private List<String> splitIntoChunksByPage(StandardDocument doc, int chunkSize) {
+        List<String> chunks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (var page : doc.pages()) {
+            String pageText = "【第" + page.pageNumber() + "页】\n" + page.text();
+            if (current.length() + pageText.length() <= chunkSize) {
+                current.append(pageText).append("\n\n");
+                continue;
+            }
+            // 当前 chunk 加入该页会超限，先 flush 已有 chunk。
+            if (current.length() > 0) {
+                chunks.add(current.toString().trim());
+                current = new StringBuilder();
+            }
+            // 单页内容本身超限：在该页内部按字符切分子块。
+            if (pageText.length() > chunkSize) {
+                int offset = 0;
+                while (offset < pageText.length()) {
+                    int end = Math.min(offset + chunkSize, pageText.length());
+                    String sub = pageText.substring(offset, end);
+                    chunks.add(sub.trim());
+                    offset = end;
+                }
+            } else {
+                current.append(pageText).append("\n\n");
+            }
+        }
+        if (current.length() > 0) {
+            chunks.add(current.toString().trim());
+        }
+        // 去重+过滤空块。
+        return chunks.stream().filter(s -> s != null && !s.isBlank()).toList();
+    }
+
+    /**
+     * 通用 LLM 调用包装：单线程独立虚拟线程 + 超时 + 指数退避重试。
+     *
+     * <p>由于 ChatClient 内部阻塞调用不会响应线程中断，这里通过独立虚拟线程+Future#get(timeout)
+     * 实现"放弃等待"语义；虽然底层 HTTP 请求仍可能继续运行，但虚拟线程开销极低，且
+     * 对业务层已表现为"超时失败"，后续会触发重试或降级，不会阻塞主线程。</p>
+     *
+     * @param taskTag    日志标签，便于排查。
+     * @param prompt     用户 prompt。
+     * @param timeoutSec 单次调用超时（秒）。
+     * @param maxRetries 最大重试次数（0 表示只尝试 1 次，不重试）。
+     * @param backoffMs  重试退避基础毫秒（指数退避）。
+     * @return LLM 返回内容；全部失败时返回 null（调用方负责降级）。
+     */
+    private String callLlmWithTimeoutAndRetry(String taskTag, String prompt,
+                                              int timeoutSec, int maxRetries, long backoffMs) {
+        int attempts = maxRetries + 1;
+        Exception lastEx = null;
+        for (int attempt = 1; attempt <= attempts; attempt++) {
+            StopWatch sw = new StopWatch(taskTag + "-attempt-" + attempt);
+            sw.start();
+            try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+                Future<String> future = exec.submit(() -> chatClient.prompt().user(prompt).call().content());
+                String content = future.get(timeoutSec, TimeUnit.SECONDS);
+                sw.stop();
+                if (content == null || content.isBlank()) {
+                    log.warn("LLM 返回空内容，task={}, attempt={}/{}, elapsedMs={}",
+                            taskTag, attempt, attempts, sw.getTotalTimeMillis());
+                    lastEx = new IllegalStateException("LLM returned blank content");
+                } else {
+                    log.debug("LLM 调用成功: task={}, attempt={}/{}, outputChars={}, elapsedMs={}",
+                            taskTag, attempt, attempts, content.length(), sw.getTotalTimeMillis());
+                    return content;
+                }
+            } catch (TimeoutException ex) {
+                sw.stop();
+                lastEx = ex;
+                log.warn("LLM 调用超时: task={}, attempt={}/{}, timeoutSec={}, elapsedMs={}, error={}",
+                        taskTag, attempt, attempts, timeoutSec, sw.getTotalTimeMillis(), ex.getMessage());
+            } catch (ExecutionException | InterruptedException ex) {
+                sw.stop();
+                lastEx = ex;
+                log.warn("LLM 调用异常: task={}, attempt={}/{}, elapsedMs={}, error={}",
+                        taskTag, attempt, attempts, sw.getTotalTimeMillis(), ex.getMessage());
+            }
+            // 非最后一次尝试，指数退避后重试。
+            if (attempt < attempts) {
+                long sleepMs = backoffMs * (1L << (attempt - 1));
+                log.info("LLM 调用将重试: task={}, nextAttempt={}/{}, backoffMs={}",
+                        taskTag, attempt + 1, attempts, sleepMs);
+                try {
+                    Thread.sleep(sleepMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        log.error("LLM 调用全部失败，将降级: task={}, attempts={}, lastError={}",
+                taskTag, attempts, lastEx == null ? "none" : lastEx.getMessage());
+        return null;
+    }
+
+    /**
+     * 大文档分块 prompt：告诉 LLM 只处理当前分块，并在正文中保留页码以便后续合并。
+     */
+    private String buildChunkSourcePrompt(StandardPart part, int chunkIndex, int totalChunks, String chunkText) {
+        return """
+                你是实景三维质检规范知识库的编译器。当前正在编译一份规范的第 %d/%d 分块（完整文档较长，已按 PDF 页切分）。
+
+                ## 编译要求
+                1. 输出必须是合法 Markdown，第一段为 YAML frontmatter（--- 包裹），字段如下：
+                   - title: "第%d部分 %s（分块 %d/%d）"
+                   - summary: 本分块内容的 1-2 句摘要
+                   - part_number: %d
+                   - source_file: "%s"
+                   - source_sha256: "%s"
+                   - category: "sources"
+                   - chunk_index: %d
+                   - chunk_total: %d
+                2. frontmatter 后是正文，使用二级/三级标题组织内容：
+                   - ## 本分块范围：说明本分块覆盖的 PDF 页码范围与内容主题
+                   - ## 数据组织与字段：本分块涉及的数据分类、图层、字段定义等
+                   - ## 质量要求与检查项：本分块涉及的几何/属性/精度要求等
+                   - ## 原始来源回溯：列出关键条款对应的原始 PDF 页码（格式：第X页：条款摘要）
+                3. 内容必须严格基于下方「本分块原始文本」，不得编造；信息不足的小节写"本分块未涉及"。
+                4. 保持简洁客观，后续还会有合并步骤统一整合全文档内容。
+
+                ## 本分块原始文本
+                %s
+                """.formatted(chunkIndex, totalChunks,
+                part.partNumber(), part.partName(), chunkIndex, totalChunks,
+                part.partNumber(), part.fileName(), part.sha256(),
+                chunkIndex, totalChunks, chunkText);
+    }
+
+    /**
+     * 大文档合并 prompt：把各 chunk 的 Markdown 结果综合为统一的单页来源页。
+     */
+    private String buildMergeSourcePrompt(StandardPart part, List<String> chunkResults) {
+        StringBuilder chunksSb = new StringBuilder();
+        for (int i = 0; i < chunkResults.size(); i++) {
+            chunksSb.append("### 分块 ").append(i + 1).append(" 编译结果\n")
+                    .append(chunkResults.get(i)).append("\n\n");
+        }
+        return """
+                你是实景三维质检规范知识库的编译器。下方是同一份规范文档（第%d部分 %s）按 PDF 页分块后、
+                各块独立编译得到的 Markdown 结果。请把它们合并为一份统一、去重、结构化的 Wiki 来源页。
+
+                ## 合并要求
+                1. 输出第一段为 YAML frontmatter：
+                   - title: "第%d部分 %s"
+                   - summary: 1-2 句全文摘要（综合所有分块）
+                   - part_number: %d
+                   - source_file: "%s"
+                   - source_sha256: "%s"
+                   - category: "sources"
+                2. 正文结构与来源页一致：
+                   - # 标题
+                   - ## 适用范围
+                   - ## 数据组织
+                   - ## 字段与属性规范
+                   - ## 质量要求
+                   - ## 原始来源（综合各分块的页码回溯，去重、按页码排序）
+                3. 合并时去重（不同分块可能重复出现相同的"通用要求"），保留最具体、最完整的表述。
+                4. 各小节中如内容较多，可在段落内使用"（见第X页）"内联标注来源页码，无需逐条列出。
+                5. 最终输出必须表现为单份完整文档，不得在正文中保留"分块 1/分块 2"等中间痕迹。
+
+                ## 各分块编译结果
+                %s
+                """.formatted(part.partNumber(), part.partName(),
+                part.partNumber(), part.partName(),
+                part.partNumber(), part.fileName(), part.sha256(),
+                chunksSb);
+    }
+
+    /**
+     * LLM 合并失败的兜底：直接拼接各分块正文（去 frontmatter），保留可检索的降级结果。
+     */
+    private String mergeChunkResultsByConcatenation(StandardPart part, List<String> chunkResults) {
+        StringBuilder builder = new StringBuilder();
+        builder.append("---\n");
+        builder.append("title: 第").append(part.partNumber()).append("部分 ").append(part.partName()).append("\n");
+        builder.append("summary: \"").append(part.partName()).append("（分块编译后拼接合并，建议人工校对）\"\n");
+        builder.append("part_number: ").append(part.partNumber()).append("\n");
+        builder.append("source_file: ").append(MarkdownUtils.yamlString(part.fileName())).append("\n");
+        builder.append("source_sha256: ").append(MarkdownUtils.yamlString(part.sha256())).append("\n");
+        builder.append("category: \"sources\"\n");
+        builder.append("---\n\n");
+        builder.append("# 第").append(part.partNumber()).append("部分 ").append(part.partName()).append("\n\n");
+        builder.append("> 本页由分块编译后拼接合并生成，LLM 统一合并步骤失败，内容可能存在重复或结构不统一。\n\n");
+        for (int i = 0; i < chunkResults.size(); i++) {
+            String body = MarkdownUtils.stripFrontMatter(chunkResults.get(i));
+            builder.append("## 分块 ").append(i + 1).append(" 内容\n\n").append(body).append("\n\n");
+        }
+        return builder.toString();
     }
 
     /**
@@ -313,9 +632,8 @@ public class WikiGeneratorService {
         StringBuilder sourcesText = new StringBuilder();
         for (WikiPage page : sourcePages) {
             String body = MarkdownUtils.stripFrontMatter(page.content());
-            // 限制每页输入长度，避免主题页 prompt 过长。
-            if (body.length() > 3000) {
-                body = body.substring(0, 3000);
+            if (body.length() > TOPIC_PAGE_BODY_LIMIT) {
+                body = body.substring(0, TOPIC_PAGE_BODY_LIMIT);
             }
             sourcesText.append("### ").append(page.title()).append("\n")
                     .append(body).append("\n\n");
@@ -344,15 +662,18 @@ public class WikiGeneratorService {
                 %s
                 """.formatted(topic.title(), topic.title(), topic.description(), sourcesText);
 
-        try {
-            String content = chatClient.prompt().user(prompt).call().content();
-            log.info("LLM 主题页生成成功: topic={}, outputChars={}",
-                    topic.title(), content == null ? 0 : content.length());
-            return content;
-        } catch (Exception ex) {
-            log.error("LLM 主题页调用失败，将降级: topic={}, error={}", topic.title(), ex.getMessage());
-            return null;
+        log.debug("调用 LLM 编译主题页: topic={}, promptChars={}", topic.title(), prompt.length());
+        // 主题页通常 prompt 更长，超时放宽 1.5 倍。
+        String content = callLlmWithTimeoutAndRetry(
+                "主题页 " + topic.title(),
+                prompt,
+                (int) (properties.getLlmCallTimeoutSeconds() * 1.5),
+                properties.getLlmMaxRetries(),
+                properties.getLlmRetryBackoffMs());
+        if (content != null) {
+            log.info("LLM 主题页生成成功: topic={}, outputChars={}", topic.title(), content.length());
         }
+        return content;
     }
 
     /**

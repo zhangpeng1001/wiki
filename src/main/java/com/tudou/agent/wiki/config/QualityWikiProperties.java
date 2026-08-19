@@ -45,6 +45,31 @@ public class QualityWikiProperties {
     private boolean llmGenerationEnabled = true;
 
     /**
+     * 单份 PDF 喂给 LLM 的最大字符数（每块）。超过该值会按块切分后分别编译，再由 LLM 合并。
+     */
+    private int llmChunkSize = 12000;
+
+    /**
+     * LLM 单次调用超时时间（秒）。超时后会触发重试，重试耗尽则降级为抽取式。
+     */
+    private int llmCallTimeoutSeconds = 90;
+
+    /**
+     * LLM 调用失败后的最大重试次数。0 表示不重试，直接降级。
+     */
+    private int llmMaxRetries = 2;
+
+    /**
+     * LLM 重试间隔基础值（毫秒）。采用指数退避：第 N 次重试等待 retryBackoffMs * 2^(N-1)。
+     */
+    private int llmRetryBackoffMs = 3000;
+
+    /**
+     * 是否并行编译来源页（基于 Java 21 虚拟线程）。显著提升多 PDF 场景的总体吞吐。
+     */
+    private boolean parallelSourcePageEnabled = true;
+
+    /**
      * Wiki 页面写入向量库前的 token chunk 大小。Wiki 页已是结构化知识，块可以比传统 RAG 稍大。
      */
     private int chunkSize = 800;
@@ -119,6 +144,46 @@ public class QualityWikiProperties {
 
     public void setLlmGenerationEnabled(boolean llmGenerationEnabled) {
         this.llmGenerationEnabled = llmGenerationEnabled;
+    }
+
+    public int getLlmChunkSize() {
+        return llmChunkSize;
+    }
+
+    public void setLlmChunkSize(int llmChunkSize) {
+        this.llmChunkSize = llmChunkSize;
+    }
+
+    public int getLlmCallTimeoutSeconds() {
+        return llmCallTimeoutSeconds;
+    }
+
+    public void setLlmCallTimeoutSeconds(int llmCallTimeoutSeconds) {
+        this.llmCallTimeoutSeconds = llmCallTimeoutSeconds;
+    }
+
+    public int getLlmMaxRetries() {
+        return llmMaxRetries;
+    }
+
+    public void setLlmMaxRetries(int llmMaxRetries) {
+        this.llmMaxRetries = llmMaxRetries;
+    }
+
+    public int getLlmRetryBackoffMs() {
+        return llmRetryBackoffMs;
+    }
+
+    public void setLlmRetryBackoffMs(int llmRetryBackoffMs) {
+        this.llmRetryBackoffMs = llmRetryBackoffMs;
+    }
+
+    public boolean isParallelSourcePageEnabled() {
+        return parallelSourcePageEnabled;
+    }
+
+    public void setParallelSourcePageEnabled(boolean parallelSourcePageEnabled) {
+        this.parallelSourcePageEnabled = parallelSourcePageEnabled;
     }
 
     public int getChunkSize() {
