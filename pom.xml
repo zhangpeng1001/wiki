@@ -52,9 +52,12 @@
             <artifactId>spring-ai-starter-model-openai</artifactId>
         </dependency>
 
+        <!-- Spring AI Milvus 向量存储核心模块（非 starter） -->
+        <!-- 参考 springAI 项目：使用核心模块手动配置 MilvusServiceClient + MilvusVectorStore， -->
+        <!-- 避免 starter 自动配置在 Spring Boot 4.1 下 host/port 绑定失效回退到 localhost 的问题。 -->
         <dependency>
             <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-starter-vector-store-milvus</artifactId>
+            <artifactId>spring-ai-milvus-store</artifactId>
         </dependency>
 
         <dependency>

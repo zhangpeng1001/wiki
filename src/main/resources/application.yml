@@ -1,5 +1,5 @@
 server:
-  port: ${QUALITY_SERVER_PORT:8080}
+  port: ${QUALITY_SERVER_PORT:8082}
 
 spring:
   application:
@@ -14,30 +14,8 @@ spring:
         temperature: ${OPENAI_CHAT_TEMPERATURE:0.1}
       embedding:
         model: ${OPENAI_EMBEDDING_MODEL:Qwen3-Embedding-0.6B}
-        dimensions: ${OPENAI_EMBEDDING_DIMENSIONS:1536}
-    vectorstore:
-      milvus:
-        # 【关键】关闭启动时强制建 schema，避免 Milvus 不可达时应用启动失败。
-        # schema 初始化由自定义 VectorStoreConfig 在首次写入时懒处理，失败也不阻断启动。
-        initialize-schema: ${QUALITY_MILVUS_INITIALIZE_SCHEMA:false}
-        database-name: ${QUALITY_MILVUS_DB:kernel_data_platform}
-        collection-name: ${QUALITY_MILVUS_COLLECTION:quality_scheme_llm_wiki}
-        embedding-dimension: ${QUALITY_MILVUS_EMBEDDING_DIMENSION:1536}
-        metric-type: COSINE
-        index-type: IVF_FLAT
-        index-parameters: '{"nlist":1024}'
-        # Spring AI 2.0 使用 host/port（而非 client.uri）。双保险：同时配置两种格式，
-        # 自定义 VectorStoreConfig 会优先解析 QUALITY_MILVUS_URI 提取 host/port。
-        host: ${QUALITY_MILVUS_HOST:milvus-dev1.e-tudou.com}
-        port: ${QUALITY_MILVUS_PORT:19530}
-        username: ${QUALITY_MILVUS_USERNAME:}
-        password: ${QUALITY_MILVUS_PASSWORD:}
-        token: ${QUALITY_MILVUS_TOKEN:}
-        client:
-          uri: ${QUALITY_MILVUS_URI:http://milvus-dev1.e-tudou.com:19530}
-          username: ${QUALITY_MILVUS_USERNAME:}
-          password: ${QUALITY_MILVUS_PASSWORD:}
-          token: ${QUALITY_MILVUS_TOKEN:}
+        # Qwen3-Embedding-0.6B 原生输出 1024 维，与 springAI 项目 + Milvus collection 维度保持一致。
+        dimensions: ${OPENAI_EMBEDDING_DIMENSIONS:1024}
 
 management:
   endpoints:
@@ -68,3 +46,21 @@ quality:
     max-num-chunks: ${QUALITY_WIKI_MAX_CHUNKS:500}
     default-top-k: ${QUALITY_DEFAULT_TOP_K:3}
     max-top-k: ${QUALITY_MAX_TOP_K:10}
+    # ====================================================================
+    # Milvus 向量数据库连接配置
+    # 参考 springAI 项目（已验证可用的配置），使用 URI 方式连接，避免 starter
+    # 自动配置 host/port 绑定失效回退到 localhost:19530 的问题。
+    # ====================================================================
+    milvus:
+      # Milvus 连接地址（与 springAI 项目一致，免认证实例）
+      uri: ${QUALITY_MILVUS_URI:http://milvus-dev1.e-tudou.com:19530}
+      database-name: ${QUALITY_MILVUS_DB:kernel_data_platform}
+      collection-name: ${QUALITY_MILVUS_COLLECTION:quality_scheme_llm_wiki}
+      # Qwen3-Embedding-0.6B 输出 1024 维（与 springAI 项目一致）
+      embedding-dimension: ${QUALITY_MILVUS_EMBEDDING_DIMENSION:1024}
+      # 索引类型：IVF_FLAT 适合中小规模数据
+      index-type: ${QUALITY_MILVUS_INDEX_TYPE:IVF_FLAT}
+      # 相似度度量：COSINE
+      metric-type: ${QUALITY_MILVUS_METRIC_TYPE:COSINE}
+      # 首次使用时自动创建 collection；配合懒加载，Milvus 不可达时不阻断启动。
+      initialize-schema: ${QUALITY_MILVUS_INITIALIZE_SCHEMA:true}

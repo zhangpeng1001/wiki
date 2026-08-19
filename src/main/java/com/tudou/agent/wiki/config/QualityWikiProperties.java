@@ -64,6 +64,15 @@ public class QualityWikiProperties {
      */
     private int maxTopK = 10;
 
+    /**
+     * Milvus 向量数据库连接配置。
+     *
+     * <p>参考 springAI 项目 QualitySchemeProperties.Milvus 的设计：使用 URI 方式连接，
+     * 避免 spring-ai-starter-vector-store-milvus 自动配置在 Spring Boot 4.1 下
+     * host/port 绑定失效、回退到 localhost:19530 的问题。</p>
+     */
+    private Milvus milvus = new Milvus();
+
     public Path getStandardDir() {
         return standardDir;
     }
@@ -142,5 +151,51 @@ public class QualityWikiProperties {
 
     public void setMaxTopK(int maxTopK) {
         this.maxTopK = maxTopK;
+    }
+
+    public Milvus getMilvus() {
+        return milvus;
+    }
+
+    public void setMilvus(Milvus milvus) {
+        this.milvus = milvus;
+    }
+
+    /**
+     * Milvus 向量数据库连接配置。
+     *
+     * <p>字段与 springAI 项目 QualitySchemeProperties.Milvus 保持一致，
+     * 通过 {@code quality.wiki.milvus.*} 绑定。</p>
+     */
+    public static class Milvus {
+        /** Milvus 连接地址，例如 http://milvus-dev1.e-tudou.com:19530 */
+        private String uri = "http://localhost:19530";
+        /** 数据库名称 */
+        private String databaseName = "default";
+        /** Collection 名称 */
+        private String collectionName = "quality_scheme_llm_wiki";
+        /** 嵌入向量维度（Qwen3-Embedding-0.6B 输出 1024 维） */
+        private int embeddingDimension = 1024;
+        /** 索引类型 */
+        private String indexType = "IVF_FLAT";
+        /** 相似度度量类型 */
+        private String metricType = "COSINE";
+        /** 首次使用时是否自动创建 collection schema */
+        private boolean initializeSchema = true;
+
+        public String getUri() { return uri; }
+        public void setUri(String uri) { this.uri = uri; }
+        public String getDatabaseName() { return databaseName; }
+        public void setDatabaseName(String databaseName) { this.databaseName = databaseName; }
+        public String getCollectionName() { return collectionName; }
+        public void setCollectionName(String collectionName) { this.collectionName = collectionName; }
+        public int getEmbeddingDimension() { return embeddingDimension; }
+        public void setEmbeddingDimension(int embeddingDimension) { this.embeddingDimension = embeddingDimension; }
+        public String getIndexType() { return indexType; }
+        public void setIndexType(String indexType) { this.indexType = indexType; }
+        public String getMetricType() { return metricType; }
+        public void setMetricType(String metricType) { this.metricType = metricType; }
+        public boolean isInitializeSchema() { return initializeSchema; }
+        public void setInitializeSchema(boolean initializeSchema) { this.initializeSchema = initializeSchema; }
     }
 }

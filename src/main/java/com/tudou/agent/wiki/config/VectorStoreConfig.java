@@ -4,9 +4,15 @@ import java.net.URI;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.milvus.client.MilvusServiceClient;
+import io.milvus.param.ConnectParam;
+import io.milvus.param.IndexType;
+import io.milvus.param.MetricType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.ai.vectorstore.milvus.MilvusVectorStore;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.context.annotation.Bean;
@@ -35,14 +41,11 @@ import org.springframework.context.annotation.Lazy;
  * </ol>
  *
  * <h3>配置兼容说明</h3>
- * <p>不同 Spring AI 小版本对 Milvus 连接参数的绑定路径不一致：
- * <ul>
- *   <li>旧版：{@code spring.ai.vectorstore.milvus.client.uri}</li>
- *   <li>2.0：{@code spring.ai.vectorstore.milvus.host / port}</li>
- * </ul>
- * application.yml 中已双写两种格式；另外支持 {@code QUALITY_MILVUS_URI} 环境变量，
- * 会在 {@link MilvusAvailability} 中解析出 host/port 供日志打印与调试参考。
- * </p>
+ * <p>参考 springAI 项目（已验证可用）的做法：改用核心模块 {@code spring-ai-milvus-store}
+ * 手动创建 {@link MilvusServiceClient}（通过 {@link ConnectParam.Builder#withUri(String)}
+ * 显式指定连接地址）和 {@link MilvusVectorStore}，不再依赖 starter 自动配置。
+ * 连接参数统一绑定在 {@code quality.wiki.milvus.*} 下，避免 Spring Boot 4.1 下
+ * {@code spring.ai.vectorstore.milvus.host/port} 绑定失效、回退到 localhost 的问题。</p>
  */
 @Configuration
 public class VectorStoreConfig {
@@ -75,6 +78,80 @@ public class VectorStoreConfig {
             }
             log.info("Milvus/VectorStore 懒加载处理完成: 共调整 lazyInit Bean 数={}", patched);
         };
+    }
+
+    /**
+     * 创建 Milvus 服务客户端（手动配置，参考 springAI 项目 QualitySchemeConfig）。
+     *
+     * <p>使用 {@link ConnectParam.Builder#withUri(String)} 显式指定连接地址，
+     * 避免 starter 自动配置在 Spring Boot 4.1 下 host/port 绑定失效、
+     * 回退到 localhost:19530 的问题。</p>
+     *
+     * <p>Bean 名 {@code milvusServiceClient} 含 "milvus"，会被
+     * {@link #milvusLazyInitPostProcessor()} 设为懒加载，启动阶段不建立 gRPC 连接。</p>
+     *
+     * @param props 质检业务配置（含 quality.wiki.milvus.* 连接参数）
+     * @return MilvusServiceClient 实例
+     */
+    @Bean
+    public MilvusServiceClient milvusServiceClient(QualityWikiProperties props) {
+        QualityWikiProperties.Milvus cfg = props.getMilvus();
+        String uri = cfg.getUri();
+        log.info("创建 MilvusServiceClient: uri={}, database={}", uri, cfg.getDatabaseName());
+
+        // 与 springAI 项目一致：仅设置 uri，不设置认证信息（免认证实例）
+        ConnectParam connectParam = ConnectParam.newBuilder()
+                .withUri(uri)
+                .build();
+
+        MilvusServiceClient client = new MilvusServiceClient(connectParam);
+        log.info("MilvusServiceClient 创建成功: uri={}", uri);
+        return client;
+    }
+
+    /**
+     * 创建质检 LLM Wiki 专用的 Milvus 向量存储 Bean（手动配置，参考 springAI 项目）。
+     *
+     * <p>指向 collection={@code quality_scheme_llm_wiki}，database={@code kernel_data_platform}，
+     * 使用 COSINE 相似度 + IVF_FLAT 索引，与 springAI 项目配置一致。</p>
+     *
+     * <p>Bean 名 {@code vectorStore} 含 "vectorstore"，会被
+     * {@link #milvusLazyInitPostProcessor()} 设为懒加载，首次调用时才触发
+     * Milvus 连接与 schema 初始化；配合 {@link MilvusAvailability} 的 try-catch，
+     * 即使 Milvus 不可达也只影响单次探测，不阻断应用启动。</p>
+     *
+     * @param client          Milvus 服务客户端
+     * @param embeddingModel  嵌入模型（由 Spring AI OpenAI starter 自动配置）
+     * @param props           质检业务配置
+     * @return MilvusVectorStore 实例（实现 VectorStore 接口）
+     */
+    @Bean
+    public MilvusVectorStore vectorStore(MilvusServiceClient client,
+                                         EmbeddingModel embeddingModel,
+                                         QualityWikiProperties props) {
+        QualityWikiProperties.Milvus cfg = props.getMilvus();
+        String collectionName = cfg.getCollectionName();
+        String databaseName = cfg.getDatabaseName();
+        int embeddingDimension = cfg.getEmbeddingDimension();
+        // 字符串配置转为枚举，兼容大小写
+        IndexType indexType = IndexType.valueOf(cfg.getIndexType().toUpperCase());
+        MetricType metricType = MetricType.valueOf(cfg.getMetricType().toUpperCase());
+
+        log.info("创建 MilvusVectorStore: collection={}, database={}, dimension={}, indexType={}, metricType={}, initializeSchema={}",
+                collectionName, databaseName, embeddingDimension, indexType, metricType, cfg.isInitializeSchema());
+
+        // 与 springAI 项目一致的 Builder 模式
+        MilvusVectorStore vectorStore = MilvusVectorStore.builder(client, embeddingModel)
+                .collectionName(collectionName)
+                .databaseName(databaseName)
+                .embeddingDimension(embeddingDimension)
+                .indexType(indexType)
+                .metricType(metricType)
+                .initializeSchema(cfg.isInitializeSchema())
+                .build();
+
+        log.info("MilvusVectorStore 创建成功: collection={}, database={}", collectionName, databaseName);
+        return vectorStore;
     }
 
     /**
