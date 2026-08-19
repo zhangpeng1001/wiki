@@ -1,0 +1,62 @@
+server:
+  port: ${QUALITY_SERVER_PORT:8080}
+
+spring:
+  application:
+    name: quality-llm-wiki
+  ai:
+    openai:
+      # 统一读取 OpenAI-compatible 网关配置；默认值只保证应用能启动，真实调用仍需配置有效密钥。
+      api-key: ${OPENAI_API_KEY:dummy-key}
+      base-url: ${OPENAI_API_BASE:https://api.openai.com}
+      chat:
+        model: ${OPENAI_CHAT_MODEL:gpt-4.1-mini}
+        temperature: ${OPENAI_CHAT_TEMPERATURE:0.1}
+      embedding:
+        model: ${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}
+        dimensions: ${OPENAI_EMBEDDING_DIMENSIONS:1536}
+    vectorstore:
+      milvus:
+        # Spring AI 2.0 默认不会自动建 schema，这里显式开启，避免首次写入 collection 失败。
+        initialize-schema: ${QUALITY_MILVUS_INITIALIZE_SCHEMA:true}
+        database-name: ${QUALITY_MILVUS_DB:kernel_data_platform}
+        collection-name: ${QUALITY_MILVUS_COLLECTION:quality_scheme_llm_wiki}
+        embedding-dimension: ${QUALITY_MILVUS_EMBEDDING_DIMENSION:1536}
+        metric-type: COSINE
+        index-type: IVF_FLAT
+        index-parameters: '{"nlist":1024}'
+        client:
+          uri: ${QUALITY_MILVUS_URI:http://milvus-dev1.e-tudou.com:19530}
+          username: ${QUALITY_MILVUS_USERNAME:}
+          password: ${QUALITY_MILVUS_PASSWORD:}
+          token: ${QUALITY_MILVUS_TOKEN:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when_authorized
+
+logging:
+  level:
+    root: INFO
+    com.tudou.agent.wiki: ${QUALITY_LOG_LEVEL:DEBUG}
+    org.springframework.ai: INFO
+
+quality:
+  wiki:
+    # standard 是不可变原始资料目录，llm-wiki 是 LLM 维护的知识层，storage 保存 manifest 等轻量元信息。
+    standard-dir: ${QUALITY_STANDARD_DIR:standard}
+    wiki-dir: ${QUALITY_WIKI_DIR:llm-wiki}
+    storage-dir: ${QUALITY_STORAGE_DIR:storage}
+    knowledge-base-id: ${QUALITY_KB_ID:quality_llm_wiki}
+    auto-ingest-on-startup: ${QUALITY_AUTO_INGEST:false}
+    # 生成 Wiki 时是否优先调用 LLM；失败时服务会降级为抽取式生成，保证链路可调试。
+    llm-generation-enabled: ${QUALITY_LLM_WIKI_GENERATION:true}
+    chunk-size: ${QUALITY_WIKI_CHUNK_SIZE:800}
+    max-num-chunks: ${QUALITY_WIKI_MAX_CHUNKS:500}
+    default-top-k: ${QUALITY_DEFAULT_TOP_K:3}
+    max-top-k: ${QUALITY_MAX_TOP_K:10}
