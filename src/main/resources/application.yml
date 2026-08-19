@@ -14,9 +14,12 @@ spring:
         model: ${OPENAI_CHAT_MODEL:gpt-5.4}
         temperature: ${OPENAI_CHAT_TEMPERATURE:0.1}
       embedding:
-        model: ${OPENAI_EMBEDDING_MODEL:Qwen3-Embedding-0.6B}
-        # Qwen3-Embedding-0.6B 原生输出 1024 维，与 springAI 项目 + Milvus collection 维度保持一致。
-        dimensions: ${OPENAI_EMBEDDING_DIMENSIONS:1024}
+        # 与 springAI 项目保持一致的配置路径（options.model）。
+        # 注意：不要设置 dimensions 参数。Qwen3-Embedding-0.6B 不支持 matryoshka representation，
+        # 显式指定 dimensions 会导致网关返回 400（changing output dimensions will lead to poor results）。
+        # 该模型原生输出 1024 维，与下方 quality.wiki.milvus.embedding-dimension 自动匹配。
+        options:
+          model: ${OPENAI_EMBEDDING_MODEL:Qwen3-Embedding-0.6B}
 
 management:
   endpoints:
