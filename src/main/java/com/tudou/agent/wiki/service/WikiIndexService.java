@@ -12,12 +12,14 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import com.tudou.agent.wiki.config.QualityWikiProperties;
+import com.tudou.agent.wiki.config.VectorStoreConfig.MilvusAvailability;
 import com.tudou.agent.wiki.util.MarkdownUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StopWatch;
 
@@ -52,10 +54,26 @@ public class WikiIndexService {
 
     private final VectorStore vectorStore;
     private final QualityWikiProperties properties;
+    private final MilvusAvailability milvusAvailability;
 
-    public WikiIndexService(VectorStore vectorStore, QualityWikiProperties properties) {
+    /**
+     * @param vectorStore 使用 {@link Lazy} 注入，配合 {@code milvusLazyInitPostProcessor}
+     *                    保证 MilvusClient 在 Spring 启动阶段不会被急切实例化，
+     *                    避免 Milvus 不可达时应用启动失败。
+     */
+    public WikiIndexService(@Lazy VectorStore vectorStore,
+                            QualityWikiProperties properties,
+                            MilvusAvailability milvusAvailability) {
         this.vectorStore = vectorStore;
         this.properties = properties;
+        this.milvusAvailability = milvusAvailability;
+    }
+
+    /**
+     * 暴露 Milvus 可达性状态（供 HealthController / 上层编排使用）。
+     */
+    public MilvusAvailability getMilvusAvailability() {
+        return milvusAvailability;
     }
 
     /**
@@ -64,7 +82,8 @@ public class WikiIndexService {
      * <p>流程：删除旧知识库数据 → 读取 Wiki 页面 → 解析 frontmatter → 构造 Document
      * （含 metadata）→ TokenTextSplitter 切块 → VectorStore.add（自动嵌入写入）。</p>
      *
-     * @return 写入 Milvus 的 chunk（Document）总数。
+     * @return 写入 Milvus 的 chunk（Document）总数。Milvus 不可达时返回 -1，
+     *         调用方可据此给出友好提示而非直接抛异常。
      */
     public int indexWikiPages() {
         Path wikiDir = properties.getWikiDir().toAbsolutePath().normalize();
@@ -72,6 +91,14 @@ public class WikiIndexService {
         stopWatch.start();
         log.info("开始索引 Wiki 页面: wikiDir={}, chunkSize={}, knowledgeBaseId={}",
                 wikiDir, properties.getChunkSize(), properties.getKnowledgeBaseId());
+
+        // 0. 前置检查：Milvus 不可达时立即返回，避免后续步骤卡在 gRPC 10s 超时。
+        if (!milvusAvailability.isAvailable()) {
+            stopWatch.stop();
+            log.error("索引 Wiki 页面中止: Milvus 不可达, lastError={}",
+                    milvusAvailability.getLastError());
+            return -1;
+        }
 
         // 1. 删除该知识库的旧向量数据，避免重复写入（rebuild 场景）。
         deleteOldKnowledge();

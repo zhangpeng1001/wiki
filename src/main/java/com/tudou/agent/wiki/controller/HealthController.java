@@ -37,7 +37,7 @@ public class HealthController {
     /**
      * 健康检查。
      *
-     * @return 服务状态、知识库标识、目录、PDF 清单、Wiki 页数、向量库文档数等。
+     * @return 服务状态、知识库标识、目录、PDF 清单、Wiki 页数、向量库文档数、Milvus 连接状态等。
      */
     @GetMapping("/health")
     public Map<String, Object> health() {
@@ -50,6 +50,14 @@ public class HealthController {
         result.put("storageDir", properties.getStorageDir().toAbsolutePath().normalize().toString());
         result.put("llmGenerationEnabled", properties.isLlmGenerationEnabled());
 
+        // Milvus 连接状态（优先打印，便于前端做状态颜色）。
+        var milvus = wikiIndexService.getMilvusAvailability();
+        boolean milvusOk = milvus.isAvailable();
+        result.put("milvusAvailable", milvusOk);
+        if (!milvusOk) {
+            result.put("milvusError", milvus.getLastError());
+        }
+
         // 标准目录 PDF 清单。
         List<String> pdfFiles = listPdfFiles(properties.getStandardDir());
         result.put("standardPdfCount", pdfFiles.size());
@@ -60,11 +68,12 @@ public class HealthController {
         result.put("wikiPageCount", wikiPageCount);
         result.put("wikiReady", wikiPageCount > 0);
 
-        // 向量库文档数（-1 表示查询失败）。
-        long vectorCount = wikiIndexService.countKnowledgeDocuments();
+        // 向量库文档数（-1 表示查询失败；Milvus 不可达时不再强制触发探测避免 10s 超时）。
+        long vectorCount = milvusOk ? wikiIndexService.countKnowledgeDocuments() : -1L;
         result.put("indexedDocumentCount", vectorCount);
 
-        log.info("健康检查结果: pdfs={}, wikiPages={}, indexed={}", pdfFiles.size(), wikiPageCount, vectorCount);
+        log.info("健康检查结果: milvusOk={}, pdfs={}, wikiPages={}, indexed={}",
+                milvusOk, pdfFiles.size(), wikiPageCount, vectorCount);
         return result;
     }
 

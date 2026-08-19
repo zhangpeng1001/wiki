@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 
 import com.tudou.agent.wiki.config.QualityWikiProperties;
+import com.tudou.agent.wiki.config.VectorStoreConfig.MilvusAvailability;
 import com.tudou.agent.wiki.domain.StandardDocument;
 import com.tudou.agent.wiki.domain.WikiPage;
 import com.tudou.agent.wiki.dto.WikiIngestResult;
@@ -37,17 +38,20 @@ public class WikiIngestService {
     private final WikiGeneratorService wikiGeneratorService;
     private final WikiIndexService wikiIndexService;
     private final WikiManifestService manifestService;
+    private final MilvusAvailability milvusAvailability;
 
     public WikiIngestService(QualityWikiProperties properties,
                              StandardDocumentLoader documentLoader,
                              WikiGeneratorService wikiGeneratorService,
                              WikiIndexService wikiIndexService,
-                             WikiManifestService manifestService) {
+                             WikiManifestService manifestService,
+                             MilvusAvailability milvusAvailability) {
         this.properties = properties;
         this.documentLoader = documentLoader;
         this.wikiGeneratorService = wikiGeneratorService;
         this.wikiIndexService = wikiIndexService;
         this.manifestService = manifestService;
+        this.milvusAvailability = milvusAvailability;
     }
 
     /**
@@ -61,6 +65,17 @@ public class WikiIngestService {
         stopWatch.start();
         log.info("开始 Wiki 摄取: rebuild={}, knowledgeBaseId={}",
                 rebuild, properties.getKnowledgeBaseId());
+
+        // 0. 前置检查：Milvus 不可达时立即返回，避免白跑 PDF 加载 + LLM 编译流程。
+        if (!milvusAvailability.isAvailable()) {
+            stopWatch.stop();
+            String err = "Milvus 不可达，无法写入向量索引（lastError="
+                    + milvusAvailability.getLastError()
+                    + "）。请确认配置后通过 POST /api/wiki/ingest 重试，或调用 MilvusAvailability.reset() 重置探测缓存。";
+            log.error("Wiki 摄取中止: {}", err);
+            return new WikiIngestResult("milvus_unavailable", err, 0, 0, -1, false,
+                    buildLogEntry("milvus_unavailable", List.of(), 0, -1));
+        }
 
         // 1. 加载原始 PDF。
         List<StandardDocument> documents = documentLoader.loadAll();

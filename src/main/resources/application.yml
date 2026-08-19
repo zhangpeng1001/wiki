@@ -17,14 +17,22 @@ spring:
         dimensions: ${OPENAI_EMBEDDING_DIMENSIONS:1536}
     vectorstore:
       milvus:
-        # Spring AI 2.0 默认不会自动建 schema，这里显式开启，避免首次写入 collection 失败。
-        initialize-schema: ${QUALITY_MILVUS_INITIALIZE_SCHEMA:true}
+        # 【关键】关闭启动时强制建 schema，避免 Milvus 不可达时应用启动失败。
+        # schema 初始化由自定义 VectorStoreConfig 在首次写入时懒处理，失败也不阻断启动。
+        initialize-schema: ${QUALITY_MILVUS_INITIALIZE_SCHEMA:false}
         database-name: ${QUALITY_MILVUS_DB:kernel_data_platform}
         collection-name: ${QUALITY_MILVUS_COLLECTION:quality_scheme_llm_wiki}
         embedding-dimension: ${QUALITY_MILVUS_EMBEDDING_DIMENSION:1536}
         metric-type: COSINE
         index-type: IVF_FLAT
         index-parameters: '{"nlist":1024}'
+        # Spring AI 2.0 使用 host/port（而非 client.uri）。双保险：同时配置两种格式，
+        # 自定义 VectorStoreConfig 会优先解析 QUALITY_MILVUS_URI 提取 host/port。
+        host: ${QUALITY_MILVUS_HOST:milvus-dev1.e-tudou.com}
+        port: ${QUALITY_MILVUS_PORT:19530}
+        username: ${QUALITY_MILVUS_USERNAME:}
+        password: ${QUALITY_MILVUS_PASSWORD:}
+        token: ${QUALITY_MILVUS_TOKEN:}
         client:
           uri: ${QUALITY_MILVUS_URI:http://milvus-dev1.e-tudou.com:19530}
           username: ${QUALITY_MILVUS_USERNAME:}
