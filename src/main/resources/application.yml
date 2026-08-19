@@ -8,7 +8,8 @@ spring:
     openai:
       # 统一读取 OpenAI-compatible 网关配置；默认值只保证应用能启动，真实调用仍需配置有效密钥。
       api-key: ${OPENAI_API_KEY:sk-yNwO9JAJvbg1qNBDXnzKr7KdkxiqozsvEFHV3YX1kKPECFgi}
-      base-url: ${OPENAI_API_BASE:https://ai2-api.i-tudou.com/v1/chat/completions}
+      # base-url 只到 /v1，Spring AI 会自动拼接 /chat/completions 和 /embeddings
+      base-url: ${OPENAI_API_BASE:https://ai2-api.i-tudou.com/v1}
       chat:
         model: ${OPENAI_CHAT_MODEL:gpt-5.4}
         temperature: ${OPENAI_CHAT_TEMPERATURE:0.1}
