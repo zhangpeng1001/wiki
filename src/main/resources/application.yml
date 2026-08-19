@@ -7,13 +7,13 @@ spring:
   ai:
     openai:
       # 统一读取 OpenAI-compatible 网关配置；默认值只保证应用能启动，真实调用仍需配置有效密钥。
-      api-key: ${OPENAI_API_KEY:dummy-key}
-      base-url: ${OPENAI_API_BASE:https://api.openai.com}
+      api-key: ${OPENAI_API_KEY:sk-yNwO9JAJvbg1qNBDXnzKr7KdkxiqozsvEFHV3YX1kKPECFgi}
+      base-url: ${OPENAI_API_BASE:https://ai2-api.i-tudou.com/v1/chat/completions}
       chat:
-        model: ${OPENAI_CHAT_MODEL:gpt-4.1-mini}
+        model: ${OPENAI_CHAT_MODEL:gpt-5.4}
         temperature: ${OPENAI_CHAT_TEMPERATURE:0.1}
       embedding:
-        model: ${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}
+        model: ${OPENAI_EMBEDDING_MODEL:Qwen3-Embedding-0.6B}
         dimensions: ${OPENAI_EMBEDDING_DIMENSIONS:1536}
     vectorstore:
       milvus:
