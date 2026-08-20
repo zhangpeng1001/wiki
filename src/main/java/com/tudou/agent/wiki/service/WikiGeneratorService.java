@@ -390,9 +390,16 @@ public class WikiGeneratorService {
                 String content = future.get(timeoutSec, TimeUnit.SECONDS);
                 sw.stop();
                 if (content == null || content.isBlank()) {
-                    log.warn("LLM 返回空内容，task={}, attempt={}/{}, elapsedMs={}",
-                            taskTag, attempt, attempts, sw.getTotalTimeMillis());
                     lastEx = new IllegalStateException("LLM returned blank content");
+                    // 合并失败日志与重试计划为单条 WARN，减少日志行数（建议5）
+                    if (attempt < attempts) {
+                        long sleepMs = backoffMs * (1L << (attempt - 1));
+                        log.warn("LLM 返回空内容，将重试: task={}, attempt={}/{}, elapsedMs={}, nextRetryMs={}",
+                                taskTag, attempt, attempts, sw.getTotalTimeMillis(), sleepMs);
+                    } else {
+                        log.warn("LLM 返回空内容（无重试）: task={}, attempt={}/{}, elapsedMs={}",
+                                taskTag, attempt, attempts, sw.getTotalTimeMillis());
+                    }
                 } else {
                     log.debug("LLM 调用成功: task={}, attempt={}/{}, outputChars={}, elapsedMs={}",
                             taskTag, attempt, attempts, content.length(), sw.getTotalTimeMillis());
@@ -401,19 +408,33 @@ public class WikiGeneratorService {
             } catch (TimeoutException ex) {
                 sw.stop();
                 lastEx = ex;
-                log.warn("LLM 调用超时: task={}, attempt={}/{}, timeoutSec={}, elapsedMs={}, error={}",
-                        taskTag, attempt, attempts, timeoutSec, sw.getTotalTimeMillis(), ex.getMessage());
+                // 打印完整异常而非 getMessage()（TimeoutException.getMessage() 常为 null）（建议1）
+                if (attempt < attempts) {
+                    long sleepMs = backoffMs * (1L << (attempt - 1));
+                    log.warn("LLM 调用超时，将重试: task={}, attempt={}/{}, timeoutSec={}, elapsedMs={}, nextRetryMs={}",
+                            taskTag, attempt, attempts, timeoutSec, sw.getTotalTimeMillis(), sleepMs, ex);
+                } else {
+                    log.warn("LLM 调用超时（无重试）: task={}, attempt={}/{}, timeoutSec={}, elapsedMs={}",
+                            taskTag, attempt, attempts, timeoutSec, sw.getTotalTimeMillis(), ex);
+                }
             } catch (ExecutionException | InterruptedException ex) {
                 sw.stop();
                 lastEx = ex;
-                log.warn("LLM 调用异常: task={}, attempt={}/{}, elapsedMs={}, error={}",
-                        taskTag, attempt, attempts, sw.getTotalTimeMillis(), ex.getMessage());
+                // 打印 cause 而非 getMessage()（ExecutionException.getMessage() 常为 null）（建议1）
+                String causeStr = ex.getCause() != null ? ex.getCause().getClass().getName() + ": " + ex.getCause().getMessage()
+                        : ex.getClass().getName() + ": " + ex.getMessage();
+                if (attempt < attempts) {
+                    long sleepMs = backoffMs * (1L << (attempt - 1));
+                    log.warn("LLM 调用异常，将重试: task={}, attempt={}/{}, elapsedMs={}, cause={}, nextRetryMs={}",
+                            taskTag, attempt, attempts, sw.getTotalTimeMillis(), causeStr, sleepMs, ex);
+                } else {
+                    log.warn("LLM 调用异常（无重试）: task={}, attempt={}/{}, elapsedMs={}, cause={}",
+                            taskTag, attempt, attempts, sw.getTotalTimeMillis(), causeStr, ex);
+                }
             }
             // 非最后一次尝试，指数退避后重试。
             if (attempt < attempts) {
                 long sleepMs = backoffMs * (1L << (attempt - 1));
-                log.info("LLM 调用将重试: task={}, nextAttempt={}/{}, backoffMs={}",
-                        taskTag, attempt + 1, attempts, sleepMs);
                 try {
                     Thread.sleep(sleepMs);
                 } catch (InterruptedException ie) {
@@ -422,8 +443,13 @@ public class WikiGeneratorService {
                 }
             }
         }
+        // 打印完整异常链而非 getMessage()（建议1）
+        String lastErrorStr = lastEx == null ? "none"
+                : (lastEx.getCause() != null
+                        ? lastEx.getCause().getClass().getName() + ": " + lastEx.getCause().getMessage()
+                        : lastEx.getClass().getName() + ": " + lastEx.getMessage());
         log.error("LLM 调用全部失败，将降级: task={}, attempts={}, lastError={}",
-                taskTag, attempts, lastEx == null ? "none" : lastEx.getMessage());
+                taskTag, attempts, lastErrorStr, lastEx);
         return null;
     }
 

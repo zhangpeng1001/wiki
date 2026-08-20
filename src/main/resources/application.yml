@@ -46,6 +46,14 @@ quality:
     auto-ingest-on-startup: ${QUALITY_AUTO_INGEST:false}
     # 生成 Wiki 时是否优先调用 LLM；失败时服务会降级为抽取式生成，保证链路可调试。
     llm-generation-enabled: ${QUALITY_LLM_WIKI_GENERATION:true}
+    # LLM 单次调用超时（秒）；从 90 降至 60，配合 HTTP 读超时更快触发降级（建议4）
+    llm-call-timeout-seconds: ${QUALITY_LLM_CALL_TIMEOUT:60}
+    # LLM 最大重试次数；从 2 降至 1（共 2 次尝试），LLM 网关持续不可用时更快降级（建议4）
+    llm-max-retries: ${QUALITY_LLM_MAX_RETRIES:1}
+    llm-retry-backoff-ms: ${QUALITY_LLM_RETRY_BACKOFF_MS:3000}
+    # OpenAI HTTP 客户端超时（秒）；应小于 llm-call-timeout-seconds，确保 HTTP 层先超时（建议2）
+    openai-connect-timeout-seconds: ${QUALITY_OPENAI_CONNECT_TIMEOUT:10}
+    openai-read-timeout-seconds: ${QUALITY_OPENAI_READ_TIMEOUT:50}
     chunk-size: ${QUALITY_WIKI_CHUNK_SIZE:800}
     max-num-chunks: ${QUALITY_WIKI_MAX_CHUNKS:500}
     default-top-k: ${QUALITY_DEFAULT_TOP_K:3}
