@@ -224,30 +224,30 @@ public class SchemeGeneratorService {
     private String buildSchemePrompt(String requirement, String context, String checkItemsText) {
         return """
                 你是实景三维质检方案编排专家。请根据「用户需求」与「时空数据规范上下文」，从「预定义检查项清单」中选择合适的检查项，生成结构化质检方案。
-
+                
                 ## 时空数据规范上下文
                 以下是从 Wiki 知识库中检索到的与用户需求相关的规范条款，供你推断字段名、阈值等参数：
                 %s
-
+                
                 ## 预定义检查项清单（生成的 checkCode 必须只能来自此清单）
                 %s
-
+                
                 ## 用户需求
                 %s
-
+                
                 ## 输出要求
                 请输出符合下列规则的方案：
                 1. schemeName：简洁名称，体现数据对象与检查重点（如"检测点数据坐标与编号质检方案"）。
                 2. description：1-2 句描述方案目标与检查范围。
                 3. checkItem：根据用户需求选择最匹配的检查项，遵循：
                    - checkCode 必须来自上述清单，且 checkName 与清单一致。
-                   - dataName 填写用户需求中提到的图层名称（如"检测点"、"检测线"），为顶层字段，不要放在 params 中。
+                   - dataName 填写用户需求中提到的图层名称（如"检测点"、"电杆检测线"，如果在时空数据规范上下文中能匹配到对应的英文名称，则使用其英文名称，如"检测点"的英文名称为"JCD","电杆检测线"的英文名称为"DG_CZTZX"），为顶层字段，不要放在 params 中。
                    - params 仅包含该检查项"规则参数"中声明的参数（不含 dataName），键名与参数名完全一致。
                    - 参数值推断依据：优先参考"时空数据规范上下文"（如规范中提到的字段名、坐标系、阈值），上下文不足时结合用户需求合理设定。
-                   - fieldNames 参数为字段名列表（字符串，多个字段用英文逗号隔开）。
+                   - fieldNames 参数为字段名列表（字符串，多个字段用英文逗号隔开,字段名称若有对应的英文代码，则使用其英文代码，如"检测点编号"的英文代码是"BH"）。
                    - 不要添加用户未提及的检查项；若用户需求与某检查项无关，则不要选入。
                 4. 若用户需求中包含数值阈值（如"不超过0.5米"），请将其填入对应参数（如 threshold 或 min_length / min_area / min_angle）。
-
+                
                 请输出结构化结果，包含字段：schemeName(string)、description(string)、checkItem(数组，每项含 checkCode/checkName/dataName/params)。
                 """.formatted(context, checkItemsText, requirement);
     }

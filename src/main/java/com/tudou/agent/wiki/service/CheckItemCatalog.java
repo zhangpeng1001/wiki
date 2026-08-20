@@ -36,7 +36,7 @@ public class CheckItemCatalog {
             item("qualityCheckFieldLength", "字段长度检查", "检查字段长度是否符合定义规范",
                     List.of(
                             param("fieldNames", "要检查的字段名称，多个字段用英文逗号隔开", "id,name"),
-                            param("fieldLengths", "长度要求，如10表示字段长度需小于10", "10")
+                            param("fieldLengths", "长度要求，如10表示字段长度需小于10,直接写10,不用写小于号", "10")
                     ), "/gis-server-light/qualitycheck/fieldvaluelength"),
             item("qualityCheckRequiredFieldMismatch", "必填值非空且不完全相同", "检查必填字段非空且值不完全一致",
                     List.of(param("fieldNames", "要检查的字段名称，多个字段用英文逗号隔开", "id,name")),
@@ -57,17 +57,17 @@ public class CheckItemCatalog {
             item("QualityInspectionLayerHangingPoints", "线悬挂点检查", "检查线要素是否存在悬挂点",
                     List.of(), "/gis-server-light/qualitycheck/linenodangles"),
             item("QualityCheckInnerLayerBreaks", "碎线检查", "检查线要素是否存在小于最小长度的碎线",
-                    List.of(param("min_length", "最小线长度阈值（米），小于此值为碎线", "0.5")),
+                    List.of(param("min_length", "最小线长度阈值（米），小于此值为碎线,不用写小于号", "0.5")),
                     "/gis-server-light/qualitycheck/brokenline"),
             item("qualityInspectionFeatureOverlap", "面内重叠检查", "检查面要素内部是否存在重叠",
                     List.of(), "/gis-server-light/qualitycheck/areanooverlap"),
             item("QualityInspectionSurfaceGapCheck", "面缝隙检查", "检查相邻面之间是否存在缝隙",
                     List.of(), "/gis-server-light/qualitycheck/areanogaps"),
             item("QualityCheckInnerLayerFragments", "碎面检查", "检查面要素是否存在小于最小面积的碎面",
-                    List.of(param("min_area", "最小面面积阈值（平方米），小于此值为碎面", "10")),
+                    List.of(param("min_area", "最小面面积阈值（平方米），小于此值为碎面,不用写小于号", "10")),
                     "/gis-server-light/qualitycheck/miniareapolygon"),
             item("SharpAngleCheckForQC", "尖锐角检查", "检查要素是否存在小于阈值的尖锐角",
-                    List.of(param("min_angle", "最小角度阈值（度），小于此值为尖锐角", "30")),
+                    List.of(param("min_angle", "最小角度阈值（度），小于此值为尖锐角,不用写小于号", "30")),
                     "/gis-server-light/qualitycheck/acuteangle"),
             item("QualityCheckSurfaceSelfIntersection", "面自相交检查", "检查面要素是否存在自相交问题",
                     List.of(), "/gis-server-light/qualitycheck/polygonnotselfintersect"),
@@ -82,7 +82,7 @@ public class CheckItemCatalog {
             item("qualityCheckDecimalPlaces", "小数位数检查", "检查数值字段小数位数是否符合要求",
                     List.of(
                             param("fieldNames", "数值字段名，多个字段用英文逗号隔开", "price"),
-                            param("fieldScales", "小数位数要求，如2表示小数不超过2位", "2")
+                            param("fieldScales", "小数位数要求，如2表示小数不超过2位,不用写小于号", "2")
                     ), "/gis-server-light/qualitycheck/fieldvaluescale"),
             item("QualityCheckRangeValidation", "范围值域检查", "检查字段值是否在规定值域范围内，主要用于枚举值，如性别：1,2",
                     List.of(
@@ -183,9 +183,9 @@ public class CheckItemCatalog {
         StringBuilder builder = new StringBuilder();
 
         builder.append("## 通用说明\n");
-        builder.append("每个检查项都有一个 dataName 字段（图层名称），填写被检查的图层名称，如 dltb、检测点、检测线。\n\n");
+        builder.append("每个检查项都有一个 dataName 字段（图层名称），填写被检查的图层名称，如'检测点'、'电杆检测线'，如果在时空数据规范上下文中能匹配到对应的英文名称，则使用其英文名称，如'检测点'的英文名称为'JCD','电杆检测线'的英文名称为'DG_CZTZX'。\n");
         builder.append("以下参数在多个检查项中反复出现，含义固定：\n");
-        builder.append("- fieldNames：字段名称，多个字段用英文逗号隔开（如：id,name）\n");
+        builder.append("- fieldNames：字段名称，多个字段用英文逗号隔开（如：id,name）,使用字段在文档中的英文名称，如果没有英文名称的字段，则使用其中文名称\n");
         builder.append("- dz_data_name：对照图层名称，用于图层间一致性检查（如：xzq）\n\n");
 
         builder.append("## 预定义检查项清单（共").append(DEFINITIONS.size());

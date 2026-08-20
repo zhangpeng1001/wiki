@@ -79,13 +79,13 @@ public class SchemeController {
         log.info("/api/scheme/generate: requirement={}", preview(requirement));
 
         // 1. 意图识别：判断用户输入是否为质检方案要求。
-        IntentResult intent = schemeIntentService.recognize(requirement);
-        if (!intent.isQualityRequirement()) {
-            log.info("意图识别拒绝: reason={}", intent.reason());
-            return new RejectedResponse("rejected",
-                    "未识别到质检方案要求，请输入具体的质检需求。",
-                    intent.suggestion());
-        }
+//        IntentResult intent = schemeIntentService.recognize(requirement);
+//        if (!intent.isQualityRequirement()) {
+//            log.info("意图识别拒绝: reason={}", intent.reason());
+//            return new RejectedResponse("rejected",
+//                    "未识别到质检方案要求，请输入具体的质检需求。",
+//                    intent.suggestion());
+//        }
 
         // 2. 方案生成（LLM 失败时抛异常）。
         try {
