@@ -193,7 +193,7 @@ public class WikiController {
      *
      * @return 页面列表。
      */
-    @GetMapping("/pages")
+    @GetMapping(value = "/pages", params = "!pageId")
     public List<WikiPageInfo> listPages() {
         log.info("/api/wiki/pages: 列出 Wiki 页面");
         return wikiIndexGenerateService.listWikiPages();
@@ -202,12 +202,39 @@ public class WikiController {
     /**
      * 查看指定 Wiki 页面详情。
      *
+     * <p>这里把 {@code pageId} 设计为 query 参数，而不是路径参数。
+     * 原因是 pageId 的业务语义本身就是“相对路径去掉扩展名”，典型值如
+     * {@code sources/part2_检测点}、{@code topics/空间基准与坐标系}。
+     * 如果继续使用 {@code /pages/{pageId}}，中间的 {@code /} 会被 Web 路由层当成新的路径层级，
+     * 导致前端即使做了 URL 编码，也仍可能出现 404、pageId 被截断，或者不同容器/代理表现不一致。
+     * 改成 query 参数后，前后端都能按“单个字符串值”稳定传递该字段。</p>
+     *
      * @param pageId 页面 ID（相对路径去扩展名，如 sources/part2_检测点）。
      * @return 页面详情（元信息 + Markdown 完整内容）。
      */
+    @GetMapping(value = "/pages", params = "pageId")
+    public WikiPageDetail getPage(@RequestParam String pageId) {
+        log.info("/api/wiki/pages?pageId={}: 查看页面详情", pageId);
+        return readPageDetail(pageId);
+    }
+
+    /**
+     * 兼容旧版前端仍在使用的路径参数访问方式。
+     *
+     * <p>注意：该映射只适合不包含 {@code /} 的简单 pageId。
+     * 对 sources/...、topics/... 这类分层 ID，调用方必须使用 query 参数版本，
+     * 否则 servlet 路由在进入控制器前就已经把路径拆段，无法还原出原始 pageId。</p>
+     */
     @GetMapping("/pages/{pageId}")
-    public WikiPageDetail getPage(@PathVariable String pageId) {
-        log.info("/api/wiki/pages/{}: 查看页面详情", pageId);
+    public WikiPageDetail getPageCompat(@PathVariable String pageId) {
+        log.info("/api/wiki/pages/{}: 兼容模式查看页面详情", pageId);
+        return readPageDetail(pageId);
+    }
+
+    /**
+     * 统一封装页面详情读取与 404 处理，避免 query/path 两种入口出现行为分叉。
+     */
+    private WikiPageDetail readPageDetail(String pageId) {
         WikiPageDetail detail = wikiIndexGenerateService.readWikiPage(pageId);
         if (detail == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Wiki 页面不存在: " + pageId);

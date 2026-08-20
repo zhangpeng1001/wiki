@@ -341,7 +341,7 @@ quality:
 | GET | `/api/health` | 健康检查：服务状态、知识库 ID、PDF 清单、Wiki 页数、Milvus 连接、向量文档数 |
 | POST | `/api/wiki/ingest?rebuild=false` | 触发摄取/重建，返回 `WikiIngestResult` |
 | GET | `/api/wiki/pages` | 列出全部 Wiki 页面（含 frontmatter 元信息） |
-| GET | `/api/wiki/pages/{pageId}` | 查看指定 Wiki 页面详情（元信息 + Markdown 内容） |
+| GET | `/api/wiki/pages?pageId=...` | 查看指定 Wiki 页面详情（元信息 + Markdown 内容，`pageId` 支持 `sources/...`、`topics/...` 这类带斜杠的分层 ID） |
 | POST | `/api/quickstart` | RAG 问答，返回 `AnswerResponse`（答案 + 来源） |
 | POST | `/api/async` | 异步查询（与 quickstart 一致，兼容旧前端） |
 | POST | `/api/retrieve` | 纯向量检索（可选文件名过滤） |

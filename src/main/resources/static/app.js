@@ -33,6 +33,25 @@ async function getJSON(url) {
   return resp.json();
 }
 
+// 工具：构造带 query 参数的 URL。
+// 这里统一用 URLSearchParams 处理编码，避免手写字符串拼接时遗漏转义规则。
+// 尤其是 pageId 这类业务字段本身可能包含斜杠、空格、中文，若直接拼到路径上，
+// 很容易在浏览器、网关或 Spring 路由层被当成多级路径而不是单个参数值。
+function buildUrl(path, queryParams) {
+  if (!queryParams || Object.keys(queryParams).length === 0) {
+    return path;
+  }
+  const search = new URLSearchParams();
+  Object.entries(queryParams).forEach(([key, value]) => {
+    if (value == null) {
+      return;
+    }
+    search.set(key, String(value));
+  });
+  const query = search.toString();
+  return query ? `${path}?${query}` : path;
+}
+
 // 渲染来源列表（双重溯源：Wiki 页 + 原 PDF）。纯 LLM Wiki 范式下不再有 score 字段。
 function renderSources(sources) {
   if (!sources || sources.length === 0) {
@@ -77,13 +96,17 @@ function renderWikiPages(pages) {
       <td><span class="tag">${escapeHtml(p.category)}</span></td>
       <td>${p.partNumber != null ? '第' + p.partNumber + '部分' : '-'}</td>
       <td class="muted">${escapeHtml(p.summary || '')}</td>
-      <td><button class="btn btn-ghost btn-sm" onclick="viewWikiPage('${escapeHtml(p.id)}')">查看</button></td>
+      <td><button class="btn btn-ghost btn-sm wk-view-btn" data-page-id="${encodeURIComponent(p.id)}">查看</button></td>
     </tr>`).join('') + '</tbody></table>';
 }
 
 async function viewWikiPage(pageId) {
   try {
-    const detail = await getJSON('/api/wiki/pages/' + encodeURIComponent(pageId));
+    // Wiki pageId 的语义是“相对路径去掉扩展名”，典型值如 sources/part2_检测点。
+    // 若把它放到 /pages/{pageId} 这种路径参数位置，中间的 / 会被服务器当成分隔符，
+    // 导致前端虽然做了 encodeURIComponent，后端仍可能出现 404 或参数截断。
+    // 因此这里统一改为 query 参数形式，由后端按 pageId 原值解析。
+    const detail = await getJSON(buildUrl('/api/wiki/pages', { pageId }));
     const html = `<h4>${escapeHtml(detail.info.title)}</h4>
       <div class="muted">分类: ${escapeHtml(detail.info.category)} | 部分编号: ${detail.info.partNumber != null ? detail.info.partNumber : '-'} | 路径: ${escapeHtml(detail.info.path)}</div>
       <pre class="wiki-content">${escapeHtml(detail.content)}</pre>`;
@@ -132,13 +155,27 @@ async function refreshStatus() {
 
 document.getElementById('btn-refresh').addEventListener('click', refreshStatus);
 
+// Wiki 页面列表是运行时动态插入的，不能在渲染前直接给按钮逐个绑事件。
+// 这里使用事件代理统一处理“查看”按钮点击，既避免内联 onclick，也避免 pageId 中的引号、斜杠把 HTML/JS 字符串打断。
+document.getElementById('wk-list-result').addEventListener('click', event => {
+  const button = event.target.closest('.wk-view-btn');
+  if (!button) {
+    return;
+  }
+  const encodedPageId = button.dataset.pageId;
+  if (!encodedPageId) {
+    return;
+  }
+  viewWikiPage(decodeURIComponent(encodedPageId));
+});
+
 // 一键摄取
 document.getElementById('ig-run').addEventListener('click', async () => {
   const el = document.getElementById('ig-result');
   const rebuild = document.getElementById('ig-rebuild').checked;
   setLoading(el, rebuild ? '一键重建中（解析 PDF → 编译来源页 → 生成主题页 → 生成索引）...' : '一键摄取中...');
   try {
-    const r = await postNoBody('/api/wiki/ingest?rebuild=' + rebuild);
+    const r = await postNoBody(buildUrl('/api/wiki/ingest', { rebuild }));
     const stepsHtml = (r.steps || []).map(s => {
       const cls = s.status === 'ok' ? 'alert-ok' : 'alert-error';
       return `<div class="alert ${cls}"><b>Step ${s.step}</b> | ${escapeHtml(s.status)} | count=${s.count} | cacheHits=${s.cacheHits}<br><span class="muted">${escapeHtml(s.message || '')}</span></div>`;
@@ -160,15 +197,15 @@ async function runStep(step) {
   let loadingText = '';
   if (step === 1) {
     const force = document.getElementById('s1-force').checked;
-    url = '/api/wiki/ingest/parse-pdfs?forceReparse=' + force;
+    url = buildUrl('/api/wiki/ingest/parse-pdfs', { forceReparse: force });
     loadingText = '解析 PDF 中（带 SHA-256 缓存）...';
   } else if (step === 2) {
     const rebuild = document.getElementById('s2-rebuild').checked;
-    url = '/api/wiki/ingest/compile-sources?rebuild=' + rebuild;
+    url = buildUrl('/api/wiki/ingest/compile-sources', { rebuild });
     loadingText = 'LLM 编译来源页中...';
   } else if (step === 3) {
     const rebuild = document.getElementById('s3-rebuild').checked;
-    url = '/api/wiki/ingest/generate-topics?rebuild=' + rebuild;
+    url = buildUrl('/api/wiki/ingest/generate-topics', { rebuild });
     loadingText = rebuild ? 'LLM 强制重新生成主题页中...' : 'LLM 生成主题页中（命中指纹则跳过）...';
   } else if (step === 4) {
     url = '/api/wiki/ingest/generate-index';
@@ -231,7 +268,16 @@ document.getElementById('st-run').addEventListener('click', () => {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
     body: JSON.stringify({ question: q }),
-  }).then(resp => {
+  }).then(async resp => {
+    // 流式接口如果返回 4xx/5xx，浏览器不会自动抛错。
+    // 若这里不主动检查 resp.ok，页面上通常只会表现为“没有任何输出”，排查成本很高。
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`HTTP ${resp.status}: ${text}`);
+    }
+    if (!resp.body) {
+      throw new Error('流式响应体为空，无法读取 SSE 数据');
+    }
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
