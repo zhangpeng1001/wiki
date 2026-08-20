@@ -14,9 +14,9 @@ import java.util.List;
  * @param checkName 检查项中文名称。
  * @param checkDesc 检查项业务说明。
  * @param checkObjType 检查对象类型，当前多为 VECTOR。
- * @param checkParam 原始参数 JSON 字符串，保留给前端展示。
+ * @param checkParam 规则参数名 JSON 字符串，保留给前端展示；不包含通用图层字段 dataName。
  * @param checkRequestUrl 执行检查时对应的平台接口；首版只生成方案，不调用该接口。
- * @param paramNames 解析后的参数名列表，供提示词和参数补齐使用。
+ * @param paramNames 解析后的规则参数名列表，供提示词和参数补齐使用；图层名由方案检查项顶层 dataName 承载。
  */
 public record CheckItemDto(
         String checkCode,

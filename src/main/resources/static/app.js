@@ -76,13 +76,25 @@ function renderScheme(scheme) {
   }
   let html = `<div class="scheme-card"><h4>${escapeHtml(scheme.schemeName || '未命名方案')}</h4>`;
   html += `<p class="muted">${escapeHtml(scheme.description || '')}</p>`;
-  html += '<table class="scheme-table"><thead><tr><th>checkCode</th><th>检查项</th><th>参数</th></tr></thead><tbody>';
+  html += '<table class="scheme-table"><thead><tr><th>checkCode</th><th>检查项</th><th>图层</th><th>规则参数</th></tr></thead><tbody>';
   scheme.checkItem.forEach(item => {
-    const params = item.params ? Object.entries(item.params).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join('<br>') : '';
-    html += `<tr><td><code>${escapeHtml(item.checkCode)}</code></td><td>${escapeHtml(item.checkName || '')}</td><td class="params-cell">${params}</td></tr>`;
+    // 生成服务已把图层名提升为顶层 dataName；这里保留 data_name 读取只是兼容浏览器中可能残留的旧响应。
+    const dataName = item.dataName || item.data_name || '';
+    html += `<tr><td><code>${escapeHtml(item.checkCode)}</code></td><td>${escapeHtml(item.checkName || '')}</td><td>${escapeHtml(dataName)}</td><td class="params-cell">${renderParams(item.params)}</td></tr>`;
   });
   html += '</tbody></table></div>';
   return html;
+}
+
+// 渲染规则参数键值对。
+// 参数值来自 LLM 结构化输出，必须逐项转义后再拼接 HTML，避免字段值中出现尖括号时污染页面结构。
+function renderParams(params) {
+  if (!params || Object.keys(params).length === 0) {
+    return '<span class="muted">无</span>';
+  }
+  return Object.entries(params)
+    .map(([k, v]) => `${escapeHtml(k)}=${escapeHtml(JSON.stringify(v))}`)
+    .join('<br>');
 }
 
 // 渲染 Wiki 页面列表

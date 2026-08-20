@@ -26,7 +26,8 @@ import org.springframework.util.StopWatch;
  * <ol>
  *   <li>checkCode 必须在 {@link CheckItemCatalog} 白名单中，非法项过滤并记录。</li>
  *   <li>用清单中的标准 checkName 覆盖模型输出，避免 LLM 写错名称。</li>
- *   <li>补齐检查项声明的所有必需参数（缺失补 null），保证下游拿到稳定键集合。</li>
+ *   <li>把通用图层名统一放到顶层 dataName，避免旧 prompt 里的 data_name 混入 params。</li>
+ *   <li>只保留检查项声明的规则参数，并补齐缺失参数（缺失补 null），保证下游拿到稳定键集合。</li>
  * </ol>
  *
  * <p><b>LLM 失败处理（用户要求）：</b>方案生成 LLM 调用失败直接抛 {@link IllegalStateException}，
@@ -91,6 +92,9 @@ public class SchemeGeneratorService {
 
     /**
      * 校验 checkCode 合法性，过滤非法项并补齐缺失参数。
+     *
+     * <p>这里是 prompt 之外的服务端保护层：模型即使输出了旧版 {@code params.data_name}、额外参数，
+     * 或把字段列表输出成 JSON 数组，最终返回给前端和下游的结构也会被整理为当前约定的稳定格式。</p>
      */
     private QualitySchemeResponse validateAndFill(QualitySchemeResponse raw) {
         if (raw == null || raw.checkItem() == null || raw.checkItem().isEmpty()) {
@@ -113,25 +117,87 @@ public class SchemeGeneratorService {
             }
             CheckItemDto canonical = checkItemCatalog.get(code);
             // 用清单中的标准 checkName 覆盖，避免 LLM 写错名称。
+            Map<String, Object> originalParams = item.params() == null ? Map.of() : item.params();
+            String dataName = normalizeDataName(item.dataName(), originalParams);
             Map<String, Object> filledParams = new LinkedHashMap<>();
-            if (item.params() != null) {
-                filledParams.putAll(item.params());
-            }
-            // 补齐缺失的必需参数（值为 null），保证下游执行时不缺键。
+
+            // 只按白名单参数逐个取值，额外参数不透出。这样可以阻断 LLM 把 dataName、解释性字段或
+            // 下游接口并不认识的键放进 params，避免执行阶段出现“看起来有值但平台不接收”的隐性错误。
             for (String paramName : canonical.paramNames()) {
-                if (!filledParams.containsKey(paramName)) {
+                if (!originalParams.containsKey(paramName)) {
                     log.debug("补齐缺失参数: checkCode={}, param={}", code, paramName);
                     filledParams.put(paramName, null);
+                } else {
+                    filledParams.put(paramName, normalizeParamValue(originalParams.get(paramName)));
                 }
             }
+            logUnexpectedParams(code, canonical.paramNames(), originalParams);
             validItems.add(new QualitySchemeResponse.SchemeCheckItem(
-                    code, canonical.checkName(), filledParams));
+                    code, canonical.checkName(), dataName, filledParams));
         }
 
         if (!invalidCodes.isEmpty()) {
             log.warn("被过滤的非法 checkCode: {}", invalidCodes);
         }
         return new QualitySchemeResponse(raw.schemeName(), raw.description(), validItems);
+    }
+
+    /**
+     * 归一化图层名称字段。
+     *
+     * <p>新版 prompt 要求 LLM 输出顶层 {@code dataName}。为了兼容历史 prompt 或模型惯性，这里也会从
+     * {@code params.dataName}/{@code params.data_name} 中兜底提取。提取后不会再把这些旧键写回 params，
+     * 这样最终结构始终只有一处图层名。</p>
+     */
+    private String normalizeDataName(String dataName, Map<String, Object> params) {
+        if (dataName != null && !dataName.isBlank()) {
+            return dataName.trim();
+        }
+        Object camelValue = params.get("dataName");
+        if (camelValue instanceof String camelText && !camelText.isBlank()) {
+            return camelText.trim();
+        }
+        Object snakeValue = params.get("data_name");
+        if (snakeValue instanceof String snakeText && !snakeText.isBlank()) {
+            return snakeText.trim();
+        }
+        return null;
+    }
+
+    /**
+     * 归一化规则参数值。
+     *
+     * <p>参考 prompt 明确要求 {@code fieldNames} 等字段列表用英文逗号分隔的字符串。实际结构化输出时，
+     * LLM 有时会把它们生成为 JSON 数组；这里将数组统一拼接为字符串，避免下游执行接口收到不兼容类型。</p>
+     */
+    private Object normalizeParamValue(Object value) {
+        if (value instanceof List<?> listValue) {
+            return String.join(",", listValue.stream()
+                    .map(String::valueOf)
+                    .map(String::trim)
+                    .filter(text -> !text.isEmpty())
+                    .toList());
+        }
+        if (value instanceof String textValue) {
+            return textValue.trim();
+        }
+        return value;
+    }
+
+    /**
+     * 记录模型输出但当前检查项未声明的参数。
+     *
+     * <p>这些参数不会返回给前端。记录日志是为了后续调 prompt 时能看见模型偏离点，例如它是否仍在输出
+     * 旧版 {@code data_name}，或是否把自然语言解释当成参数字段。</p>
+     */
+    private void logUnexpectedParams(String checkCode, List<String> expectedParamNames, Map<String, Object> params) {
+        for (String paramName : params.keySet()) {
+            if (!expectedParamNames.contains(paramName)
+                    && !"dataName".equals(paramName)
+                    && !"data_name".equals(paramName)) {
+                log.debug("忽略未声明参数: checkCode={}, param={}", checkCode, paramName);
+            }
+        }
     }
 
     /**
@@ -175,14 +241,14 @@ public class SchemeGeneratorService {
                 2. description：1-2 句描述方案目标与检查范围。
                 3. checkItem：根据用户需求选择最匹配的检查项，遵循：
                    - checkCode 必须来自上述清单，且 checkName 与清单一致。
-                   - params 必须包含该检查项"参数名"列中声明的所有参数，键名与参数名完全一致。
+                   - dataName 填写用户需求中提到的图层名称（如"检测点"、"检测线"），为顶层字段，不要放在 params 中。
+                   - params 仅包含该检查项"规则参数"中声明的参数（不含 dataName），键名与参数名完全一致。
                    - 参数值推断依据：优先参考"时空数据规范上下文"（如规范中提到的字段名、坐标系、阈值），上下文不足时结合用户需求合理设定。
-                   - data_name 参数取用户需求中提到的数据对象中文名（如"检测点"、"检测线"）。
-                   - fieldNames 参数为字段名列表（数组）。
+                   - fieldNames 参数为字段名列表（字符串，多个字段用英文逗号隔开）。
                    - 不要添加用户未提及的检查项；若用户需求与某检查项无关，则不要选入。
                 4. 若用户需求中包含数值阈值（如"不超过0.5米"），请将其填入对应参数（如 threshold 或 min_length / min_area / min_angle）。
 
-                请输出结构化结果，包含字段：schemeName(string)、description(string)、checkItem(数组，每项含 checkCode/checkName/params)。
+                请输出结构化结果，包含字段：schemeName(string)、description(string)、checkItem(数组，每项含 checkCode/checkName/dataName/params)。
                 """.formatted(context, checkItemsText, requirement);
     }
 

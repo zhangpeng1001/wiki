@@ -115,7 +115,7 @@ e:\project\agent\wiki
 │   │   ├── SchemeIntentService.java   # 方案意图识别
 │   │   ├── SchemeGeneratorService.java# 方案生成（白名单校验）
 │   │   ├── SourceTracker.java         # 来源追踪（双重溯源）
-│   │   ├── CheckItemCatalog.java      # 28 项预定义检查项白名单
+│   │   ├── CheckItemCatalog.java      # 27 项预定义检查项白名单
 │   │   ├── StandardDocumentLoader.java# PDF 加载（页级文本+哈希）
 │   │   └── WikiManifestService.java   # manifest 读写
 │   └── util/                          # 工具类
@@ -259,7 +259,7 @@ LLM 偶尔会遗漏 frontmatter，`ensureFrontmatter` 方法在写入前检查�
 
 - 注入 `CheckItemCatalog.formatForPrompt()` 作为系统能识别的质检能力域参照
 - 使用 Spring AI 结构化输出：`ChatClient.prompt().user(prompt).call().entity(IntentResult.class)`，LLM 返回直接映射为 `IntentResult` record
-- 异常兜底：LLM 失败时默认放行（`isQualityRequirement=true`），保证主流程可用
+- 失败策略：LLM 调用全部失败时直接抛异常，不默认放行，避免在模型不可用时生成不可靠方案
 
 #### 方案生成（SchemeGeneratorService）
 
@@ -271,11 +271,12 @@ LLM 偶尔会遗漏 frontmatter，`ensureFrontmatter` 方法在写入前检查�
 4. **白名单二次校验**（`validateAndFill`）：
    - `checkCode` 必须在 `CheckItemCatalog` 白名单中，非法项过滤并记录
    - 用清单中的标准 `checkName` 覆盖模型输出，避免 LLM 写错名称
-   - 补齐检查项声明的所有必需参数（缺失补 null），保证下游拿到稳定键集合
+   - 将图层名统一提升为顶层 `dataName`，兼容清理旧版 `params.data_name`
+   - 只保留检查项声明的规则参数，并补齐缺失参数（缺失补 null），保证下游拿到稳定键集合
 
 #### 检查项白名单（CheckItemCatalog）
 
-预定义 28 项质检检查项，覆盖字段检查、几何检查、坐标系检查、图层一致性、值域、时间有效性、编码匹配等能力域。每项含 `checkCode`/`checkName`/`checkDesc`/`paramNames`/执行 URL。`formatForPrompt()` 格式化为 Markdown 表格供 LLM 参照（刻意不放执行 URL 以减少 token）。
+预定义 27 项质检检查项，覆盖字段检查、几何检查、坐标系检查、图层一致性、值域、时间有效性、编码匹配等能力域。每项含 `checkCode`/`checkName`/`checkDesc`/`paramNames`/执行 URL，其中 `paramNames` 只表示规则特有参数，通用图层名由生成方案检查项的顶层 `dataName` 承载。`formatForPrompt()` 会输出通用说明、逐项规则参数说明与示例值，帮助 LLM 更稳定地生成可执行方案（刻意不放执行 URL 以减少无关 token）。
 
 ### 3.8 全文总结（SummaryService）
 
