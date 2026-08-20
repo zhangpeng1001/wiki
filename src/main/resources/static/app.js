@@ -67,7 +67,8 @@ function renderSources(sources) {
 }
 
 // 渲染质检方案
-function renderScheme(scheme) {
+function renderScheme(response) {
+  const scheme = normalizeSchemeResponse(response);
   if (scheme.status === 'rejected') {
     return `<div class="alert alert-warn"><b>未识别到质检方案要求</b><br>${escapeHtml(scheme.message)}<br><span class="muted">${escapeHtml(scheme.suggestion || '')}</span></div>`;
   }
@@ -76,14 +77,63 @@ function renderScheme(scheme) {
   }
   let html = `<div class="scheme-card"><h4>${escapeHtml(scheme.schemeName || '未命名方案')}</h4>`;
   html += `<p class="muted">${escapeHtml(scheme.description || '')}</p>`;
-  html += '<table class="scheme-table"><thead><tr><th>checkCode</th><th>检查项</th><th>图层</th><th>规则参数</th></tr></thead><tbody>';
+  html += '<table class="scheme-table"><thead><tr><th>checkCode</th><th>检查项</th><th>dataName（图层）</th><th>规则参数</th></tr></thead><tbody>';
   scheme.checkItem.forEach(item => {
-    // 生成服务已把图层名提升为顶层 dataName；这里保留 data_name 读取只是兼容浏览器中可能残留的旧响应。
-    const dataName = item.dataName || item.data_name || '';
+    const dataName = resolveSchemeDataName(item);
     html += `<tr><td><code>${escapeHtml(item.checkCode)}</code></td><td>${escapeHtml(item.checkName || '')}</td><td>${escapeHtml(dataName)}</td><td class="params-cell">${renderParams(item.params)}</td></tr>`;
   });
   html += '</tbody></table></div>';
   return html;
+}
+
+// 归一化方案接口响应结构。
+// 当前后端 `/api/scheme/generate` 直接返回 QualitySchemeResponse：schemeName/description/checkItem。
+// 这里仍兼容 data/result/scheme 包裹以及 checkItems/items 别名，是为了前后端联调或旧缓存脚本存在时，
+// 页面仍能优先按“当前实际返回值”展示，避免因为外层包裹变化导致 dataName 和检查项列表整块丢失。
+function normalizeSchemeResponse(response) {
+  const scheme = response && (response.data || response.result || response.scheme || response);
+  if (!scheme || typeof scheme !== 'object') {
+    return { checkItem: [] };
+  }
+  const checkItem = Array.isArray(scheme.checkItem)
+    ? scheme.checkItem
+    : Array.isArray(scheme.checkItems)
+      ? scheme.checkItems
+      : Array.isArray(scheme.items)
+        ? scheme.items
+        : [];
+  return { ...scheme, checkItem };
+}
+
+// 读取方案检查项中的图层字段。
+// 新接口把图层名称放在检查项顶层 dataName，与 checkCode/checkName 同级；这是页面展示的主路径。
+// data_name 以及 params.dataName/params.data_name 只作为历史响应兼容，避免 LLM 或旧服务仍按旧结构返回时表格为空。
+function resolveSchemeDataName(item) {
+  if (!item || typeof item !== 'object') {
+    return '';
+  }
+  const topLevelDataName = firstNonBlank(item.dataName, item.data_name);
+  if (topLevelDataName) {
+    return topLevelDataName;
+  }
+  const params = item.params && typeof item.params === 'object' ? item.params : {};
+  return firstNonBlank(params.dataName, params.data_name);
+}
+
+// 返回第一个非空白字段值。
+// dataName 理论上是字符串，但这里统一转字符串处理，是为了兼容接口调试阶段把枚举、数字或其它简单值误传过来的情况；
+// 页面展示只需要稳定可见，不应因为类型轻微偏差把已有值吞掉。
+function firstNonBlank(...values) {
+  for (const value of values) {
+    if (value == null) {
+      continue;
+    }
+    const text = String(value).trim();
+    if (text) {
+      return text;
+    }
+  }
+  return '';
 }
 
 // 渲染规则参数键值对。
