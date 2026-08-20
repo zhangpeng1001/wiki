@@ -4,7 +4,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.tudou.agent.wiki.config.QualityWikiProperties;
 import com.tudou.agent.wiki.dto.CheckItemDto;
 import com.tudou.agent.wiki.dto.IntentResult;
 import com.tudou.agent.wiki.dto.QualitySchemeResponse;
@@ -26,7 +25,8 @@ import org.springframework.web.server.ResponseStatusException;
 /**
  * 质检方案编排控制器。
  *
- * <p>对应原 LlamaIndex 系统的 {@code scheme_api}：检查项清单查询与自然语言方案生成。</p>
+ * <p>纯 LLM Wiki 范式下，方案编排上下文获取改为 LLM 导航式（调用 WikiQueryService），
+ * 不再需要 context_top_k 参数。</p>
  */
 @RestController
 @RequestMapping("/api/scheme")
@@ -37,16 +37,13 @@ public class SchemeController {
     private final CheckItemCatalog checkItemCatalog;
     private final SchemeIntentService schemeIntentService;
     private final SchemeGeneratorService schemeGeneratorService;
-    private final QualityWikiProperties properties;
 
     public SchemeController(CheckItemCatalog checkItemCatalog,
                            SchemeIntentService schemeIntentService,
-                           SchemeGeneratorService schemeGeneratorService,
-                           QualityWikiProperties properties) {
+                           SchemeGeneratorService schemeGeneratorService) {
         this.checkItemCatalog = checkItemCatalog;
         this.schemeIntentService = schemeIntentService;
         this.schemeGeneratorService = schemeGeneratorService;
-        this.properties = properties;
     }
 
     /**
@@ -65,8 +62,10 @@ public class SchemeController {
     /**
      * 根据自然语言需求生成质检方案。
      *
-     * <p>流程：意图识别 → 非质检要求返回引导提示 → 检索 Wiki 上下文 → LLM 生成结构化方案
-     * → 白名单校验与参数补齐。</p>
+     * <p>流程：意图识别 → 非质检要求返回引导提示 → LLM 导航式获取 Wiki 上下文 →
+     * LLM 生成结构化方案 → 白名单校验与参数补齐。</p>
+     *
+     * <p>LLM 失败时（意图识别或方案生成）直接抛异常返回 500，不降级（用户要求）。</p>
      *
      * @param request 方案请求。
      * @return 质检方案或被拒绝响应。
@@ -77,8 +76,7 @@ public class SchemeController {
         if (requirement.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "需求描述不能为空");
         }
-        int contextTopK = request.normalizedContextTopK(properties.getDefaultTopK(), properties.getMaxTopK());
-        log.info("/api/scheme/generate: requirement={}, contextTopK={}", preview(requirement), contextTopK);
+        log.info("/api/scheme/generate: requirement={}", preview(requirement));
 
         // 1. 意图识别：判断用户输入是否为质检方案要求。
         IntentResult intent = schemeIntentService.recognize(requirement);
@@ -89,10 +87,9 @@ public class SchemeController {
                     intent.suggestion());
         }
 
-        // 2. 方案生成。
+        // 2. 方案生成（LLM 失败时抛异常）。
         try {
-            SchemeGeneratorService.SchemeResult result =
-                    schemeGeneratorService.generate(requirement, contextTopK);
+            SchemeGeneratorService.SchemeResult result = schemeGeneratorService.generate(requirement);
             QualitySchemeResponse scheme = result.scheme();
             log.info("方案生成成功: schemeName={}, checkItems={}",
                     scheme.schemeName(), scheme.checkItem() == null ? 0 : scheme.checkItem().size());

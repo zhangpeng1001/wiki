@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.tudou.agent.wiki.config.QualityWikiProperties;
-import com.tudou.agent.wiki.service.WikiIndexService;
+import com.tudou.agent.wiki.service.WikiIndexGenerateService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,8 +17,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 健康检查控制器。
  *
- * <p>对应原 LlamaIndex 系统的 {@code GET /api/health}，返回服务状态、知识库标识、
- * PDF 清单、Wiki 页数、Milvus 连接与 collection 数据状态，便于运维与前端展示。</p>
+ * <p>纯 LLM Wiki 范式：删除了 Milvus 连接状态、向量库文档数字段。
+ * 保留服务状态、知识库标识、PDF 清单、Wiki 页数与 LLM 配置状态，便于运维与前端展示。</p>
  */
 @RestController
 @RequestMapping("/api")
@@ -27,17 +27,18 @@ public class HealthController {
     private static final Logger log = LoggerFactory.getLogger(HealthController.class);
 
     private final QualityWikiProperties properties;
-    private final WikiIndexService wikiIndexService;
+    private final WikiIndexGenerateService wikiIndexGenerateService;
 
-    public HealthController(QualityWikiProperties properties, WikiIndexService wikiIndexService) {
+    public HealthController(QualityWikiProperties properties,
+                             WikiIndexGenerateService wikiIndexGenerateService) {
         this.properties = properties;
-        this.wikiIndexService = wikiIndexService;
+        this.wikiIndexGenerateService = wikiIndexGenerateService;
     }
 
     /**
      * 健康检查。
      *
-     * @return 服务状态、知识库标识、目录、PDF 清单、Wiki 页数、向量库文档数、Milvus 连接状态等。
+     * @return 服务状态、知识库标识、目录、PDF 清单、Wiki 页数等。
      */
     @GetMapping("/health")
     public Map<String, Object> health() {
@@ -48,15 +49,15 @@ public class HealthController {
         result.put("standardDir", properties.getStandardDir().toAbsolutePath().normalize().toString());
         result.put("wikiDir", properties.getWikiDir().toAbsolutePath().normalize().toString());
         result.put("storageDir", properties.getStorageDir().toAbsolutePath().normalize().toString());
-        result.put("llmGenerationEnabled", properties.isLlmGenerationEnabled());
 
-        // Milvus 连接状态（优先打印，便于前端做状态颜色）。
-        var milvus = wikiIndexService.getMilvusAvailability();
-        boolean milvusOk = milvus.isAvailable();
-        result.put("milvusAvailable", milvusOk);
-        if (!milvusOk) {
-            result.put("milvusError", milvus.getLastError());
-        }
+        // LLM 配置概览（不暴露 api-key）。
+        Map<String, Object> llm = new LinkedHashMap<>();
+        llm.put("callTimeoutSeconds", properties.getLlmCallTimeoutSeconds());
+        llm.put("maxRetries", properties.getLlmMaxRetries());
+        llm.put("retryBackoffMs", properties.getLlmRetryBackoffMs());
+        llm.put("chunkSize", properties.getLlmChunkSize());
+        llm.put("parallelSourcePageEnabled", properties.isParallelSourcePageEnabled());
+        result.put("llmConfig", llm);
 
         // 标准目录 PDF 清单。
         List<String> pdfFiles = listPdfFiles(properties.getStandardDir());
@@ -64,16 +65,12 @@ public class HealthController {
         result.put("standardPdfs", pdfFiles);
 
         // Wiki 页面数。
-        int wikiPageCount = wikiIndexService.scanWikiPageCount();
+        int wikiPageCount = wikiIndexGenerateService.scanWikiPageCount();
         result.put("wikiPageCount", wikiPageCount);
         result.put("wikiReady", wikiPageCount > 0);
 
-        // 向量库文档数（-1 表示查询失败；Milvus 不可达时不再强制触发探测避免 10s 超时）。
-        long vectorCount = milvusOk ? wikiIndexService.countKnowledgeDocuments() : -1L;
-        result.put("indexedDocumentCount", vectorCount);
-
-        log.info("健康检查结果: milvusOk={}, pdfs={}, wikiPages={}, indexed={}",
-                milvusOk, pdfFiles.size(), wikiPageCount, vectorCount);
+        log.info("健康检查结果: pdfs={}, wikiPages={}",
+                pdfFiles.size(), wikiPageCount);
         return result;
     }
 

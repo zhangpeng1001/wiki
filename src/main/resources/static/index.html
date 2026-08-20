@@ -15,69 +15,43 @@
     <div class="status">
       <span id="kb-badge" class="badge">知识库: -</span>
       <span id="wiki-status" class="muted">Wiki: 未就绪</span>
-      <button id="btn-ingest" class="btn btn-ghost" title="摄取：编译 PDF 为 Wiki 并索引">摄取</button>
-      <button id="btn-rebuild" class="btn btn-ghost" title="重建：清空并重新编译 Wiki、重建向量索引">重建</button>
       <button id="btn-refresh" class="btn btn-ghost">刷新状态</button>
     </div>
   </header>
 
   <div class="layout">
     <nav class="sidebar">
-      <a class="nav-item active" data-tab="quickstart">RAG 问答</a>
-      <a class="nav-item" data-tab="retrieve">向量检索</a>
-      <a class="nav-item" data-tab="retrieve-part">按部分检索</a>
-      <a class="nav-item" data-tab="summary">全文总结</a>
+      <a class="nav-item active" data-tab="quickstart">Wiki 问答</a>
       <a class="nav-item" data-tab="stream">流式回答</a>
+      <a class="nav-item" data-tab="summary">全文总结</a>
       <a class="nav-item" data-tab="scheme">方案编排</a>
+      <a class="nav-item" data-tab="ingest">Wiki 摄取</a>
       <a class="nav-item" data-tab="wiki">Wiki 浏览</a>
       <a class="nav-item nav-info" data-tab="info">使用说明</a>
     </nav>
 
     <main class="content">
-      <!-- RAG 问答 -->
+      <!-- Wiki 问答 -->
       <section class="tab-panel active" id="tab-quickstart">
-        <h2>RAG 问答：基于编译后的 Wiki 知识作答</h2>
-        <p class="hint">检索 LLM 已编译的 Wiki 页面 → 合成答案 → 双重溯源（Wiki 页 + 原 PDF）。</p>
+        <h2>Wiki 问答：基于编译后的 Wiki 知识作答</h2>
+        <p class="hint">LLM 导航式问答：第一次 LLM 调用选择相关 Wiki 页面 → 读取页面正文 → 第二次 LLM 调用生成答案。</p>
         <div class="form-row">
           <input id="qs-question" class="input" type="text" value="检测点数据如何编号？" />
-          <label class="inline-label">top_k
-            <input id="qs-topk" class="input input-sm" type="number" value="3" min="1" max="10" />
-          </label>
           <button id="qs-run" class="btn btn-primary">运行</button>
         </div>
         <div id="qs-result" class="result-block"></div>
       </section>
 
-      <!-- 向量检索 -->
-      <section class="tab-panel" id="tab-retrieve">
-        <h2>向量检索：只检索不生成</h2>
-        <p class="hint">只调用向量检索，展示 Top-K Wiki chunk 与相似度分数。可按 Wiki 文件名过滤。</p>
+      <!-- 流式回答 -->
+      <section class="tab-panel" id="tab-stream">
+        <h2>流式回答：SSE 逐 token 推送</h2>
+        <p class="hint">通过 Server-Sent Events 逐 token 推送生成结果，结束后一次性返回来源。</p>
         <div class="form-row">
-          <input id="rt-question" class="input" type="text" value="空间基准采用什么坐标系？" />
-          <label class="inline-label">top_k
-            <input id="rt-topk" class="input input-sm" type="number" value="3" min="1" max="10" />
-          </label>
-          <input id="rt-filename" class="input input-sm" type="text" placeholder="文件名过滤（可空）" />
-          <button id="rt-run" class="btn btn-primary">检索</button>
+          <input id="st-question" class="input" type="text" value="检测线数据有哪些质量要求？" />
+          <button id="st-run" class="btn btn-primary">开始</button>
+          <button id="st-stop" class="btn btn-ghost">停止</button>
         </div>
-        <div id="rt-result" class="result-block"></div>
-      </section>
-
-      <!-- 按部分检索 -->
-      <section class="tab-panel" id="tab-retrieve-part">
-        <h2>按部分检索：限定规范部分范围</h2>
-        <p class="hint">按规范部分编号（1~7）检索，例如只在《第2部分 检测点》里查找。</p>
-        <div class="form-row">
-          <input id="rp-question" class="input" type="text" value="检测点编号规则" />
-          <label class="inline-label">部分
-            <input id="rp-part" class="input input-sm" type="number" value="2" min="1" max="7" />
-          </label>
-          <label class="inline-label">top_k
-            <input id="rp-topk" class="input input-sm" type="number" value="3" min="1" max="10" />
-          </label>
-          <button id="rp-run" class="btn btn-primary">检索</button>
-        </div>
-        <div id="rp-result" class="result-block"></div>
+        <div id="st-result" class="result-block"></div>
       </section>
 
       <!-- 全文总结 -->
@@ -91,37 +65,102 @@
         <div id="sm-result" class="result-block"></div>
       </section>
 
-      <!-- 流式回答 -->
-      <section class="tab-panel" id="tab-stream">
-        <h2>流式回答：SSE 逐 token 推送</h2>
-        <p class="hint">通过 Server-Sent Events 逐 token 推送生成结果，结束后一次性返回来源。</p>
-        <div class="form-row">
-          <input id="st-question" class="input" type="text" value="检测线数据有哪些质量要求？" />
-          <label class="inline-label">top_k
-            <input id="st-topk" class="input input-sm" type="number" value="3" min="1" max="10" />
-          </label>
-          <button id="st-run" class="btn btn-primary">开始</button>
-          <button id="st-stop" class="btn btn-ghost">停止</button>
-        </div>
-        <div id="st-result" class="result-block"></div>
-      </section>
-
       <!-- 方案编排 -->
       <section class="tab-panel" id="tab-scheme">
         <h2>方案编排：自然语言生成质检方案</h2>
-        <p class="hint">输入自然语言质检需求，系统先做意图识别，再检索 Wiki 上下文，生成结构化质检方案（checkCode 经白名单校验）。</p>
+        <p class="hint">输入自然语言质检需求，系统先做意图识别，再通过 LLM 导航式获取 Wiki 上下文，生成结构化质检方案（checkCode 经白名单校验）。LLM 失败时直接返回错误，不降级。</p>
         <div class="form-row">
           <textarea id="sc-requirement" class="input textarea" rows="3">检测点坐标精度不超过0.5米，编号唯一，必填字段完整</textarea>
         </div>
         <div class="form-row">
-          <label class="inline-label">context_top_k
-            <input id="sc-topk" class="input input-sm" type="number" value="5" min="1" max="10" />
-          </label>
           <button id="sc-run" class="btn btn-primary">生成方案</button>
           <button id="sc-items" class="btn btn-ghost">查看检查项清单</button>
         </div>
         <div id="sc-result" class="result-block"></div>
         <div id="sc-items-result" class="result-block" style="display:none"></div>
+      </section>
+
+      <!-- Wiki 摄取 -->
+      <section class="tab-panel" id="tab-ingest">
+        <h2>Wiki 摄取：编译 PDF 为结构化 Wiki 知识库</h2>
+        <p class="hint">LLM Wiki 范式：摄取阶段把零散 PDF 编译为结构化、互联的 Wiki Markdown，查询阶段直接读取已编译 Wiki。下方提供「分步执行」与「一键摄取」两种模式。</p>
+
+        <!-- 一键摄取 -->
+        <div class="ingest-card">
+          <h3>一键摄取（推荐）</h3>
+          <p class="muted">按顺序执行下列 4 个步骤，任一步失败立即停止并报错。</p>
+          <div class="form-row">
+            <label class="inline-label"><input id="ig-rebuild" type="checkbox" /> 强制重建（忽略缓存，重新解析 PDF + 重新编译 Wiki）</label>
+            <button id="ig-run" class="btn btn-primary">一键摄取</button>
+          </div>
+          <div id="ig-result" class="result-block"></div>
+        </div>
+
+        <!-- 分步执行 -->
+        <div class="ingest-card">
+          <h3>分步执行（便于排查）</h3>
+          <p class="muted">每一步对应后端一个 Service 与一个端点，命中缓存时几乎零成本。可按需单独执行。</p>
+
+          <div class="step-list">
+            <div class="step-item" id="step-1">
+              <div class="step-head">
+                <span class="step-no">1</span>
+                <span class="step-title">PDF 解析</span>
+                <span class="step-endpoint">POST /api/wiki/ingest/parse-pdfs</span>
+                <span class="step-status muted">未执行</span>
+              </div>
+              <div class="step-desc">读取 standard/ 目录下 PDF，按 SHA-256 缓存解析结果到 storage/sources/，未变更的 PDF 直接复用。</div>
+              <div class="form-row">
+                <label class="inline-label"><input id="s1-force" type="checkbox" /> 强制重新解析</label>
+                <button class="btn btn-primary btn-sm" onclick="runStep(1)">执行 Step 1</button>
+              </div>
+              <div class="step-result"></div>
+            </div>
+
+            <div class="step-item" id="step-2">
+              <div class="step-head">
+                <span class="step-no">2</span>
+                <span class="step-title">来源页编译</span>
+                <span class="step-endpoint">POST /api/wiki/ingest/compile-sources</span>
+                <span class="step-status muted">未执行</span>
+              </div>
+              <div class="step-desc">LLM 把每个 PDF 解析结果编译为 Markdown 来源页（含 frontmatter），写入 llm-wiki/sources/。</div>
+              <div class="form-row">
+                <label class="inline-label"><input id="s2-rebuild" type="checkbox" /> 强制重新编译</label>
+                <button class="btn btn-primary btn-sm" onclick="runStep(2)">执行 Step 2</button>
+              </div>
+              <div class="step-result"></div>
+            </div>
+
+            <div class="step-item" id="step-3">
+              <div class="step-head">
+                <span class="step-no">3</span>
+                <span class="step-title">主题页生成</span>
+                <span class="step-endpoint">POST /api/wiki/ingest/generate-topics</span>
+                <span class="step-status muted">未执行</span>
+              </div>
+              <div class="step-desc">LLM 基于来源页抽取跨部分主题（如坐标基准、质量要求等），生成主题页并建立反向链接。</div>
+              <div class="form-row">
+                <button class="btn btn-primary btn-sm" onclick="runStep(3)">执行 Step 3</button>
+              </div>
+              <div class="step-result"></div>
+            </div>
+
+            <div class="step-item" id="step-4">
+              <div class="step-head">
+                <span class="step-no">4</span>
+                <span class="step-title">索引与规则生成</span>
+                <span class="step-endpoint">POST /api/wiki/ingest/generate-index</span>
+                <span class="step-status muted">未执行</span>
+              </div>
+              <div class="step-desc">生成 INDEX.md（页面目录）、AGENTS.md（维护规则）、log.md（摄取日志），供 LLM 导航与人工查阅。</div>
+              <div class="form-row">
+                <button class="btn btn-primary btn-sm" onclick="runStep(4)">执行 Step 4</button>
+              </div>
+              <div class="step-result"></div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- Wiki 浏览 -->
@@ -141,21 +180,23 @@
         <h2>使用说明</h2>
         <div class="info-content">
           <h3>LLM Wiki 范式</h3>
-          <p>本系统基于 Andrej Karpathy 于 2026 年 4 月提出的 LLM Wiki 范式重构传统 RAG。核心理念：<b>知识只编译一次，随后持续更新</b>。</p>
+          <p>本系统基于 Karpathy 提出的 LLM Wiki 范式。核心理念：<b>知识只编译一次，随后持续更新</b>。完全不使用 RAG 向量检索。</p>
           <ul>
-            <li><b>原始资料层</b>（standard/）：7 份 PDF 规范，只读不修改。</li>
+            <li><b>原始资料层</b>（standard/）：PDF 规范，只读不修改。</li>
             <li><b>Wiki 知识层</b>（llm-wiki/）：LLM 编译的结构化 Markdown，含来源页、主题页、索引。</li>
             <li><b>规则层</b>（AGENTS.md）：定义 Wiki 维护约束。</li>
           </ul>
           <h3>使用流程</h3>
           <ol>
-            <li>点击「摄取」按钮，系统会读取 PDF → 编译为 Wiki Markdown → 切块嵌入写入 Milvus。</li>
-            <li>摄取完成后，在「RAG 问答」提问，答案基于已编译的 Wiki 知识，并双重溯源。</li>
+            <li>进入「Wiki 摄取」页面，使用「一键摄取」或按 4 个步骤分步执行：PDF 解析 → 来源页编译 → 主题页生成 → 索引生成。</li>
+            <li>摄取完成后，在「Wiki 问答」提问，LLM 先选相关页面，再基于页面正文生成答案，并双重溯源。</li>
             <li>「方案编排」输入自然语言需求，生成经白名单校验的结构化质检方案。</li>
-            <li>首次或 PDF 变更后需「重建」以重新编译。</li>
+            <li>PDF 变更后，勾选「强制重建」重新摄取即可。</li>
           </ol>
           <h3>与传统 RAG 的区别</h3>
-          <p>传统 RAG 每次查询从零检索原始 PDF 片段；本系统先把 PDF 编译为结构化 Wiki，查询命中已综合的知识，速度更快、可溯源、可人工编辑。</p>
+          <p>传统 RAG 每次查询从零检索原始 PDF 片段；本系统先把 PDF 编译为结构化 Wiki，查询阶段由 LLM 直接导航至已综合的页面，无需向量检索，速度更快、可溯源、可人工编辑。</p>
+          <h3>LLM 失败处理</h3>
+          <p>系统强依赖 LLM。LLM 调用失败（超时、限流、内容异常等）时直接返回错误并提示用户，不降级使用系统级硬编码兜底。</p>
         </div>
       </section>
     </main>

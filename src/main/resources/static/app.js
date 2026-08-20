@@ -1,12 +1,22 @@
-/* 质检规范 LLM Wiki 前端交互脚本 */
+/* 质检规范 LLM Wiki 前端交互脚本（纯 LLM Wiki 范式，无 RAG） */
 
-// 工具：JSON 请求
+// 工具：POST JSON 请求
 async function postJSON(url, body) {
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(body || {}),
   });
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(`HTTP ${resp.status}: ${text}`);
+  }
+  return resp.json();
+}
+
+// 工具：POST 无 Body 请求（用于 query 参数端点）
+async function postNoBody(url) {
+  const resp = await fetch(url, { method: 'POST' });
   if (!resp.ok) {
     const text = await resp.text();
     throw new Error(`HTTP ${resp.status}: ${text}`);
@@ -23,17 +33,17 @@ async function getJSON(url) {
   return resp.json();
 }
 
-// 渲染来源列表（双重溯源：Wiki 页 + 原 PDF）
+// 渲染来源列表（双重溯源：Wiki 页 + 原 PDF）。纯 LLM Wiki 范式下不再有 score 字段。
 function renderSources(sources) {
   if (!sources || sources.length === 0) {
     return '<div class="muted">（无来源）</div>';
   }
   return '<h4>来源追踪</h4><ul class="source-list">' + sources.map(s => {
-    const score = s.score != null ? `score=${s.score}` : '';
     const wiki = s.pageId ? `<span class="tag tag-wiki">Wiki: ${escapeHtml(s.title || s.pageId)}</span>` : '';
     const pdf = s.fileName ? `<span class="tag tag-pdf">PDF: ${escapeHtml(s.fileName)}</span>` : '';
     const part = s.partNumber != null ? `<span class="tag">第${s.partNumber}部分</span>` : '';
-    return `<li><span class="src-pos">#${s.position}</span> ${wiki} ${pdf} ${part} <span class="tag tag-score">${score}</span><div class="src-preview">${escapeHtml(s.preview || '')}</div></li>`;
+    const page = s.pageNumber != null ? `<span class="tag">第${s.pageNumber}页</span>` : '';
+    return `<li><span class="src-pos">#${s.position}</span> ${wiki} ${pdf} ${part} ${page}<div class="src-preview">${escapeHtml(s.preview || '')}</div></li>`;
   }).join('') + '</ul>';
 }
 
@@ -122,71 +132,76 @@ async function refreshStatus() {
 
 document.getElementById('btn-refresh').addEventListener('click', refreshStatus);
 
-// 摄取 / 重建
-// 后端 /api/wiki/ingest 为 POST 方法（变更性操作），rebuild 通过 query 参数传递
-async function doIngest(rebuild) {
-  const resultEl = document.querySelector('#tab-quickstart .result-block') || document.getElementById('qs-result');
-  setLoading(resultEl, rebuild ? '重建中（编译 PDF → Wiki → 索引）...' : '摄取中...');
+// 一键摄取
+document.getElementById('ig-run').addEventListener('click', async () => {
+  const el = document.getElementById('ig-result');
+  const rebuild = document.getElementById('ig-rebuild').checked;
+  setLoading(el, rebuild ? '一键重建中（解析 PDF → 编译来源页 → 生成主题页 → 生成索引）...' : '一键摄取中...');
   try {
-    const resp = await fetch('/api/wiki/ingest?rebuild=' + rebuild, { method: 'POST' });
-    if (!resp.ok) {
-      const text = await resp.text();
-      throw new Error(`HTTP ${resp.status}: ${text}`);
-    }
-    const result = await resp.json();
-    resultEl.innerHTML = `<div class="alert alert-ok"><b>${rebuild ? '重建' : '摄取'}完成</b><br>
-      状态: ${escapeHtml(result.status)} | 跳过: ${result.skipped}<br>
-      PDF: ${result.sourceCount} | Wiki 页: ${result.wikiPageCount} | 索引 chunk: ${result.indexedDocumentCount}<br>
-      <span class="muted">${escapeHtml(result.message || '')}</span></div>`;
+    const r = await postNoBody('/api/wiki/ingest?rebuild=' + rebuild);
+    const stepsHtml = (r.steps || []).map(s => {
+      const cls = s.status === 'ok' ? 'alert-ok' : 'alert-error';
+      return `<div class="alert ${cls}"><b>Step ${s.step}</b> | ${escapeHtml(s.status)} | count=${s.count} | cacheHits=${s.cacheHits}<br><span class="muted">${escapeHtml(s.message || '')}</span></div>`;
+    }).join('');
+    const headCls = r.status === 'ok' ? 'alert-ok' : 'alert-error';
+    el.innerHTML = `<div class="alert ${headCls}"><b>一键${rebuild ? '重建' : '摄取'}: ${escapeHtml(r.status)}</b><br>
+      PDF: ${r.sourceCount} | Wiki 页: ${r.wikiPageCount}<br>
+      <span class="muted">${escapeHtml(r.message || '')}</span></div>${stepsHtml}`;
+    refreshStatus();
+  } catch (e) { showError(el, e); }
+});
+
+// 分步执行
+async function runStep(step) {
+  const stepEl = document.getElementById('step-' + step);
+  const statusEl = stepEl.querySelector('.step-status');
+  const resultEl = stepEl.querySelector('.step-result');
+  let url = '';
+  let loadingText = '';
+  if (step === 1) {
+    const force = document.getElementById('s1-force').checked;
+    url = '/api/wiki/ingest/parse-pdfs?forceReparse=' + force;
+    loadingText = '解析 PDF 中（带 SHA-256 缓存）...';
+  } else if (step === 2) {
+    const rebuild = document.getElementById('s2-rebuild').checked;
+    url = '/api/wiki/ingest/compile-sources?rebuild=' + rebuild;
+    loadingText = 'LLM 编译来源页中...';
+  } else if (step === 3) {
+    url = '/api/wiki/ingest/generate-topics';
+    loadingText = 'LLM 生成主题页中...';
+  } else if (step === 4) {
+    url = '/api/wiki/ingest/generate-index';
+    loadingText = '生成 INDEX/AGENTS/log 中...';
+  }
+  statusEl.className = 'step-status badge';
+  statusEl.textContent = '执行中';
+  setLoading(resultEl, loadingText);
+  try {
+    const r = await postNoBody(url);
+    const ok = r.status === 'ok';
+    statusEl.className = 'step-status ' + (ok ? 'badge-ok' : 'badge-fail');
+    statusEl.textContent = ok ? '✓ 成功' : '✗ 失败';
+    resultEl.innerHTML = `<div class="alert ${ok ? 'alert-ok' : 'alert-error'}">
+      <b>${escapeHtml(r.step)}</b> | ${escapeHtml(r.status)} | count=${r.count} | cacheHits=${r.cacheHits}<br>
+      <span class="muted">${escapeHtml(r.message || '')}</span></div>`;
     refreshStatus();
   } catch (e) {
+    statusEl.className = 'step-status badge-fail';
+    statusEl.textContent = '✗ 失败';
     showError(resultEl, e);
   }
 }
+window.runStep = runStep;
 
-document.getElementById('btn-ingest').addEventListener('click', () => doIngest(false));
-document.getElementById('btn-rebuild').addEventListener('click', () => {
-  if (confirm('重建将清空并重新编译 Wiki、重建向量索引，确认继续？')) doIngest(true);
-});
-
-// RAG 问答
+// Wiki 问答
 document.getElementById('qs-run').addEventListener('click', async () => {
   const el = document.getElementById('qs-result');
   const q = document.getElementById('qs-question').value.trim();
-  const topK = parseInt(document.getElementById('qs-topk').value) || 3;
   if (!q) { el.innerHTML = '<div class="alert alert-warn">请输入问题</div>'; return; }
-  setLoading(el);
+  setLoading(el, 'LLM 导航式问答中（选页 → 读页 → 答题）...');
   try {
-    const r = await postJSON('/api/quickstart', { question: q, top_k: topK });
+    const r = await postJSON('/api/quickstart', { question: q });
     el.innerHTML = `<div class="answer">${escapeHtml(r.answer)}</div>` + renderSources(r.sources);
-  } catch (e) { showError(el, e); }
-});
-
-// 向量检索
-document.getElementById('rt-run').addEventListener('click', async () => {
-  const el = document.getElementById('rt-result');
-  const q = document.getElementById('rt-question').value.trim();
-  const topK = parseInt(document.getElementById('rt-topk').value) || 3;
-  const fileName = document.getElementById('rt-filename').value.trim();
-  if (!q) { el.innerHTML = '<div class="alert alert-warn">请输入问题</div>'; return; }
-  setLoading(el);
-  try {
-    const r = await postJSON('/api/retrieve', { question: q, top_k: topK, file_name: fileName || null });
-    el.innerHTML = renderSources(r.sources);
-  } catch (e) { showError(el, e); }
-});
-
-// 按部分检索
-document.getElementById('rp-run').addEventListener('click', async () => {
-  const el = document.getElementById('rp-result');
-  const q = document.getElementById('rp-question').value.trim();
-  const part = parseInt(document.getElementById('rp-part').value) || 1;
-  const topK = parseInt(document.getElementById('rp-topk').value) || 3;
-  if (!q) { el.innerHTML = '<div class="alert alert-warn">请输入问题</div>'; return; }
-  setLoading(el);
-  try {
-    const r = await postJSON('/api/retrieve/part', { question: q, part_number: part, top_k: topK });
-    el.innerHTML = renderSources(r.sources);
   } catch (e) { showError(el, e); }
 });
 
@@ -202,11 +217,9 @@ document.getElementById('sm-run').addEventListener('click', async () => {
 });
 
 // 流式回答
-let currentEventSource = null;
 document.getElementById('st-run').addEventListener('click', () => {
   const el = document.getElementById('st-result');
   const q = document.getElementById('st-question').value.trim();
-  const topK = parseInt(document.getElementById('st-topk').value) || 3;
   if (!q) { el.innerHTML = '<div class="alert alert-warn">请输入问题</div>'; return; }
   el.innerHTML = '<div class="answer" id="st-answer"></div><div id="st-sources"></div>';
   const answerEl = document.getElementById('st-answer');
@@ -216,7 +229,7 @@ document.getElementById('st-run').addEventListener('click', () => {
   fetch('/api/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
-    body: JSON.stringify({ question: q, top_k: topK }),
+    body: JSON.stringify({ question: q }),
   }).then(resp => {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
@@ -247,18 +260,17 @@ document.getElementById('st-run').addEventListener('click', () => {
 });
 
 document.getElementById('st-stop').addEventListener('click', () => {
-  if (currentEventSource) { currentEventSource.close(); currentEventSource = null; }
+  // 当前实现无外部 EventSource 可停；按钮保留以便后续扩展。
 });
 
 // 方案编排
 document.getElementById('sc-run').addEventListener('click', async () => {
   const el = document.getElementById('sc-result');
   const req = document.getElementById('sc-requirement').value.trim();
-  const topK = parseInt(document.getElementById('sc-topk').value) || 5;
   if (!req) { el.innerHTML = '<div class="alert alert-warn">请输入需求</div>'; return; }
   setLoading(el, '意图识别 + 方案生成中...');
   try {
-    const r = await postJSON('/api/scheme/generate', { requirement: req, context_top_k: topK });
+    const r = await postJSON('/api/scheme/generate', { requirement: req });
     el.innerHTML = renderScheme(r);
   } catch (e) { showError(el, e); }
 });

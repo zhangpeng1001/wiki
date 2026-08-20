@@ -20,7 +20,11 @@ import org.springframework.stereotype.Service;
  * Wiki manifest 读写与一致性判断服务。
  *
  * <p>manifest 的职责是回答一个关键问题：当前 {@code standard/} 下的 PDF 是否与上次摄取相同。
- * 如果完全相同且用户没有要求 rebuild，就可以直接复用现有 Wiki 和向量索引，减少模型调用成本。</p>
+ * 如果完全相同且用户没有要求 rebuild，就可以直接复用现有 Wiki，减少模型调用成本。</p>
+ *
+ * <p>纯 LLM Wiki 范式下，manifest 不再记录向量 chunk 数，只记录 PDF 来源 SHA-256 与 Wiki 页数。
+ * 按文档粒度的复用判断由各 Service 自行通过 frontmatter source_sha256 完成，
+ * 本服务只提供全局级（全部 PDF 是否一致）的快速跳过判断。</p>
  */
 @Service
 public class WikiManifestService {
@@ -50,8 +54,8 @@ public class WikiManifestService {
         }
         try {
             WikiManifest manifest = objectMapper.readValue(path.toFile(), WikiManifest.class);
-            log.info("读取 manifest 完成: path={}, sourceCount={}, wikiPageCount={}, indexedDocumentCount={}",
-                    path, manifest.sources().size(), manifest.wikiPageCount(), manifest.indexedDocumentCount());
+            log.info("读取 manifest 完成: path={}, sourceCount={}, wikiPageCount={}",
+                    path, manifest.sources().size(), manifest.wikiPageCount());
             return Optional.of(manifest);
         } catch (IOException ex) {
             log.warn("manifest 解析失败，将触发重新摄取: path={}, error={}", path, ex.getMessage());
@@ -61,8 +65,11 @@ public class WikiManifestService {
 
     /**
      * 写入 manifest。
+     *
+     * @param documents     本次摄取的标准文档列表。
+     * @param wikiPageCount 生成的 Wiki 页面总数。
      */
-    public void write(List<StandardDocument> documents, int wikiPageCount, int indexedDocumentCount) {
+    public void write(List<StandardDocument> documents, int wikiPageCount) {
         WikiManifest manifest = new WikiManifest(
                 1,
                 properties.getKnowledgeBaseId(),
@@ -76,15 +83,14 @@ public class WikiManifestService {
                         .sorted(Comparator.comparing(WikiManifest.SourceEntry::partNumber)
                                 .thenComparing(WikiManifest.SourceEntry::fileName))
                         .toList(),
-                wikiPageCount,
-                indexedDocumentCount
+                wikiPageCount
         );
         Path path = manifestPath();
         try {
             Files.createDirectories(path.getParent());
             objectMapper.writerWithDefaultPrettyPrinter().writeValue(path.toFile(), manifest);
-            log.info("写入 manifest 完成: path={}, sourceCount={}, wikiPageCount={}, indexedDocumentCount={}",
-                    path, manifest.sources().size(), wikiPageCount, indexedDocumentCount);
+            log.info("写入 manifest 完成: path={}, sourceCount={}, wikiPageCount={}",
+                    path, manifest.sources().size(), manifest.wikiPageCount());
         } catch (IOException ex) {
             throw new IllegalStateException("写入 manifest 失败: " + path, ex);
         }

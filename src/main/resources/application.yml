@@ -13,13 +13,6 @@ spring:
       chat:
         model: ${OPENAI_CHAT_MODEL:gpt-5.4}
         temperature: ${OPENAI_CHAT_TEMPERATURE:0.1}
-      embedding:
-        # 与 springAI 项目保持一致的配置路径（options.model）。
-        # 注意：不要设置 dimensions 参数。Qwen3-Embedding-0.6B 不支持 matryoshka representation，
-        # 显式指定 dimensions 会导致网关返回 400（changing output dimensions will lead to poor results）。
-        # 该模型原生输出 1024 维，与下方 quality.wiki.milvus.embedding-dimension 自动匹配。
-        options:
-          model: ${OPENAI_EMBEDDING_MODEL:Qwen3-Embedding-0.6B}
 
 management:
   endpoints:
@@ -38,41 +31,21 @@ logging:
 
 quality:
   wiki:
-    # standard 是不可变原始资料目录，llm-wiki 是 LLM 维护的知识层，storage 保存 manifest 等轻量元信息。
+    # standard 是不可变原始资料目录，llm-wiki 是 LLM 维护的知识层，storage 保存 manifest 与 PDF 解析缓存。
     standard-dir: ${QUALITY_STANDARD_DIR:standard}
     wiki-dir: ${QUALITY_WIKI_DIR:llm-wiki}
     storage-dir: ${QUALITY_STORAGE_DIR:storage}
     knowledge-base-id: ${QUALITY_KB_ID:quality_llm_wiki}
     auto-ingest-on-startup: ${QUALITY_AUTO_INGEST:false}
-    # 生成 Wiki 时是否优先调用 LLM；失败时服务会降级为抽取式生成，保证链路可调试。
-    llm-generation-enabled: ${QUALITY_LLM_WIKI_GENERATION:true}
-    # LLM 单次调用超时（秒）；从 90 降至 60，配合 HTTP 读超时更快触发降级（建议4）
+    # LLM 单次调用超时（秒）；超时后触发重试，重试耗尽直接抛异常返回错误（不降级）。
     llm-call-timeout-seconds: ${QUALITY_LLM_CALL_TIMEOUT:60}
-    # LLM 最大重试次数；从 2 降至 1（共 2 次尝试），LLM 网关持续不可用时更快降级（建议4）
+    # LLM 最大重试次数（0 表示只尝试 1 次，不重试）。
     llm-max-retries: ${QUALITY_LLM_MAX_RETRIES:1}
     llm-retry-backoff-ms: ${QUALITY_LLM_RETRY_BACKOFF_MS:3000}
-    # OpenAI HTTP 客户端超时（秒）；应小于 llm-call-timeout-seconds，确保 HTTP 层先超时（建议2）
+    # OpenAI HTTP 客户端超时（秒）；应小于 llm-call-timeout-seconds，确保 HTTP 层先超时。
     openai-connect-timeout-seconds: ${QUALITY_OPENAI_CONNECT_TIMEOUT:10}
     openai-read-timeout-seconds: ${QUALITY_OPENAI_READ_TIMEOUT:50}
-    chunk-size: ${QUALITY_WIKI_CHUNK_SIZE:800}
-    max-num-chunks: ${QUALITY_WIKI_MAX_CHUNKS:500}
-    default-top-k: ${QUALITY_DEFAULT_TOP_K:3}
-    max-top-k: ${QUALITY_MAX_TOP_K:10}
-    # ====================================================================
-    # Milvus 向量数据库连接配置
-    # 参考 springAI 项目（已验证可用的配置），使用 URI 方式连接，避免 starter
-    # 自动配置 host/port 绑定失效回退到 localhost:19530 的问题。
-    # ====================================================================
-    milvus:
-      # Milvus 连接地址（与 springAI 项目一致，免认证实例）
-      uri: ${QUALITY_MILVUS_URI:http://milvus-dev1.e-tudou.com:19530}
-      database-name: ${QUALITY_MILVUS_DB:kernel_data_platform}
-      collection-name: ${QUALITY_MILVUS_COLLECTION:quality_scheme_llm_wiki}
-      # Qwen3-Embedding-0.6B 输出 1024 维（与 springAI 项目一致）
-      embedding-dimension: ${QUALITY_MILVUS_EMBEDDING_DIMENSION:1024}
-      # 索引类型：IVF_FLAT 适合中小规模数据
-      index-type: ${QUALITY_MILVUS_INDEX_TYPE:IVF_FLAT}
-      # 相似度度量：COSINE
-      metric-type: ${QUALITY_MILVUS_METRIC_TYPE:COSINE}
-      # 首次使用时自动创建 collection；配合懒加载，Milvus 不可达时不阻断启动。
-      initialize-schema: ${QUALITY_MILVUS_INITIALIZE_SCHEMA:true}
+    # 单份 PDF 喂给 LLM 的最大字符数（每块），超过该值按页切分后分别编译再合并。
+    llm-chunk-size: ${QUALITY_LLM_CHUNK_SIZE:12000}
+    # 是否并行编译来源页（基于 Java 21 虚拟线程）。
+    parallel-source-page-enabled: ${QUALITY_PARALLEL_SOURCE_PAGE:true}

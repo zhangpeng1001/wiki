@@ -11,18 +11,16 @@ import com.tudou.agent.wiki.config.QualityWikiProperties;
 import com.tudou.agent.wiki.util.MarkdownUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StopWatch;
 
 /**
  * 全文总结服务。
  *
- * <p>遍历全部已编译的 Wiki 页面做归纳总结。对应原 LlamaIndex 系统的
- * {@code summary_engine}（SummaryIndex + tree_summarize）。</p>
+ * <p>遍历全部已编译的 Wiki 页面做归纳总结。Wiki 页面已是结构化摘要，上下文比原始 PDF 更紧凑，
+ * 单次 LLM 调用通常足够；内容过多时按部分分批归纳再合并。</p>
  *
- * <p>Wiki 页面已是结构化摘要，上下文比原始 PDF 更紧凑，单次 LLM 调用通常足够；
- * 内容过多时按部分分批归纳再合并。</p>
+ * <p>改造为使用 {@link LlmCallService} 统一 LLM 调用包装（超时 + 重试 + 失败抛异常不降级）。</p>
  */
 @Service
 public class SummaryService {
@@ -34,12 +32,12 @@ public class SummaryService {
      */
     private static final int MAX_CONTEXT_CHARS = 24000;
 
-    private final ChatClient chatClient;
     private final QualityWikiProperties properties;
+    private final LlmCallService llmCallService;
 
-    public SummaryService(ChatClient chatClient, QualityWikiProperties properties) {
-        this.chatClient = chatClient;
+    public SummaryService(QualityWikiProperties properties, LlmCallService llmCallService) {
         this.properties = properties;
+        this.llmCallService = llmCallService;
     }
 
     /**
@@ -47,6 +45,7 @@ public class SummaryService {
      *
      * @param question 总结指令，例如"总结时空数据规范核心内容"。
      * @return 归纳文本。
+     * @throws IllegalStateException LLM 调用全部失败时抛出（不降级）。
      */
     public String summarize(String question) {
         log.info("全文总结开始: question={}", preview(question));
@@ -125,12 +124,7 @@ public class SummaryService {
                 ## 总结指令
                 %s
                 """.formatted(context, question);
-        StopWatch sw = new StopWatch("llm-summary");
-        sw.start();
-        String answer = chatClient.prompt().user(prompt).call().content();
-        sw.stop();
-        log.info("LLM 总结完成: elapsedMs={}", sw.getTotalTimeMillis());
-        return answer == null ? "" : answer;
+        return llmCallService.call("Wiki 总结", prompt);
     }
 
     /**

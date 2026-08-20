@@ -4,16 +4,11 @@ import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import com.tudou.agent.wiki.config.QualityWikiProperties;
 import com.tudou.agent.wiki.dto.AnswerResponse;
 import com.tudou.agent.wiki.dto.QuestionRequest;
-import com.tudou.agent.wiki.dto.RetrieveByPartRequest;
-import com.tudou.agent.wiki.dto.RetrieveRequest;
-import com.tudou.agent.wiki.dto.RetrieveResponse;
 import com.tudou.agent.wiki.dto.SummaryResponse;
-import com.tudou.agent.wiki.service.QueryService;
-import com.tudou.agent.wiki.service.RetrieveService;
 import com.tudou.agent.wiki.service.SummaryService;
+import com.tudou.agent.wiki.service.WikiQueryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -26,9 +21,10 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
- * 问答与检索控制器。
+ * 问答与总结控制器。
  *
- * <p>对应原 LlamaIndex 系统的 web 路由：RAG 问答、纯检索、按部分检索、全文总结、流式回答、异步查询。</p>
+ * <p>纯 LLM Wiki 范式：问答改为 LLM 导航式（选页→读页→答），不再有向量检索。
+ * 删除了 {@code /retrieve}、{@code /retrieve/part} 与 {@code /async} 端点。</p>
  */
 @RestController
 @RequestMapping("/api")
@@ -36,21 +32,16 @@ public class QueryController {
 
     private static final Logger log = LoggerFactory.getLogger(QueryController.class);
 
-    private final QueryService queryService;
-    private final RetrieveService retrieveService;
+    private final WikiQueryService wikiQueryService;
     private final SummaryService summaryService;
-    private final QualityWikiProperties properties;
 
-    public QueryController(QueryService queryService, RetrieveService retrieveService,
-                          SummaryService summaryService, QualityWikiProperties properties) {
-        this.queryService = queryService;
-        this.retrieveService = retrieveService;
+    public QueryController(WikiQueryService wikiQueryService, SummaryService summaryService) {
+        this.wikiQueryService = wikiQueryService;
         this.summaryService = summaryService;
-        this.properties = properties;
     }
 
     /**
-     * RAG 问答：检索 Wiki + LLM 合成 + 来源追踪。
+     * LLM 导航式问答：LLM 选页 → 读页 → 答题。
      */
     @PostMapping("/quickstart")
     public AnswerResponse quickstart(@RequestBody QuestionRequest request) {
@@ -58,47 +49,8 @@ public class QueryController {
         if (question.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "问题不能为空");
         }
-        int topK = request.normalizedTopK(properties.getDefaultTopK(), properties.getMaxTopK());
-        log.info("/api/quickstart: question={}, topK={}", preview(question), topK);
-        return queryService.ask(question, topK);
-    }
-
-    /**
-     * 异步查询（与 quickstart 一致，保留兼容旧前端）。
-     */
-    @PostMapping("/async")
-    public AnswerResponse async(@RequestBody QuestionRequest request) {
-        return quickstart(request);
-    }
-
-    /**
-     * 纯向量检索（不调用 LLM），可选按文件名过滤。
-     */
-    @PostMapping("/retrieve")
-    public RetrieveResponse retrieve(@RequestBody RetrieveRequest request) {
-        String question = request.normalizedQuestion();
-        if (question.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "检索问题不能为空");
-        }
-        int topK = request.normalizedTopK(properties.getDefaultTopK(), properties.getMaxTopK());
-        String fileName = request.normalizedFileName();
-        log.info("/api/retrieve: question={}, topK={}, fileName={}", preview(question), topK, fileName);
-        return retrieveService.retrieve(question, topK, fileName);
-    }
-
-    /**
-     * 按规范部分编号检索。
-     */
-    @PostMapping("/retrieve/part")
-    public RetrieveResponse retrieveByPart(@RequestBody RetrieveByPartRequest request) {
-        String question = request.normalizedQuestion();
-        if (question.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "检索问题不能为空");
-        }
-        int partNumber = request.normalizedPartNumber();
-        int topK = request.normalizedTopK(properties.getDefaultTopK(), properties.getMaxTopK());
-        log.info("/api/retrieve/part: question={}, partNumber={}, topK={}", preview(question), partNumber, topK);
-        return retrieveService.retrieveByPart(question, partNumber, topK);
+        log.info("/api/quickstart: question={}", preview(question));
+        return wikiQueryService.ask(question);
     }
 
     /**
@@ -124,17 +76,16 @@ public class QueryController {
         if (question.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "问题不能为空");
         }
-        int topK = request.normalizedTopK(properties.getDefaultTopK(), properties.getMaxTopK());
-        log.info("/api/stream: question={}, topK={}", preview(question), topK);
+        log.info("/api/stream: question={}", preview(question));
 
         // 超时设为 5 分钟，覆盖长答案生成。
         SseEmitter emitter = new SseEmitter(300_000L);
 
-        // 在独立线程中执行流式生成，避免阻塞请求线程。
+        // 在独立虚拟线程中执行流式生成，避免阻塞请求线程。
         Thread.startVirtualThread(() -> {
             try {
-                QueryService.RagContext ctx = queryService.prepareStream(question, topK);
-                queryService.streamAnswer(ctx, token -> {
+                WikiQueryService.StreamContext ctx = wikiQueryService.prepareStream(question);
+                wikiQueryService.streamAnswer(ctx, token -> {
                     try {
                         Map<String, Object> payload = new LinkedHashMap<>();
                         payload.put("token", token);
@@ -149,7 +100,9 @@ public class QueryController {
                 emitter.send(SseEmitter.event().name("sources").data(sourcesPayload, MediaType.APPLICATION_JSON));
                 emitter.send(SseEmitter.event().name("done").data("[DONE]"));
                 emitter.complete();
-                log.info("流式问答完成: question={}, sources={}", preview(question), ctx.sources().size());
+                log.info("流式问答完成: question={}, sources={}",
+                        preview(question),
+                        ctx.sources() == null ? 0 : ctx.sources().size());
             } catch (Exception ex) {
                 log.error("流式问答异常: question={}, error={}", preview(question), ex.getMessage(), ex);
                 emitter.completeWithError(ex);
