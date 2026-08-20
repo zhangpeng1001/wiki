@@ -164,9 +164,7 @@ public class SourcePageCompileService {
         if (!rebuild && Files.exists(absolutePath)) {
             try {
                 String existingContent = Files.readString(absolutePath);
-                String existingSha = MarkdownUtils.sourceFile(existingContent);
-                // frontmatter 的 source_sha256 字段
-                String existingSha256 = extractSourceSha256(existingContent);
+                String existingSha256 = MarkdownUtils.sourceFileSha256(existingContent);
                 if (part.sha256().equals(existingSha256)) {
                     stopWatch.stop();
                     log.info("来源页 SHA-256 未变化，跳过编译: fileName={}, sha256={}",
@@ -371,19 +369,6 @@ public class SourcePageCompileService {
                 part.partNumber(), part.partName(),
                 part.partNumber(), part.fileName(), part.sha256(),
                 chunksSb);
-    }
-
-    /**
-     * 从 frontmatter 提取 source_sha256 字段。
-     */
-    private String extractSourceSha256(String markdown) {
-        if (markdown == null) {
-            return null;
-        }
-        java.util.regex.Matcher matcher = java.util.regex.Pattern
-                .compile("(?m)^source_sha256:\\s*[\"']?(.+?)[\"']?\\s*$")
-                .matcher(markdown);
-        return matcher.find() ? matcher.group(1).trim() : null;
     }
 
     /**

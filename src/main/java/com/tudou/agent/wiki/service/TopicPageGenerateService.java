@@ -3,12 +3,12 @@ package com.tudou.agent.wiki.service;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 
 import com.tudou.agent.wiki.config.QualityWikiProperties;
 import com.tudou.agent.wiki.domain.WikiPage;
+import com.tudou.agent.wiki.util.HashUtils;
 import com.tudou.agent.wiki.util.MarkdownUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,6 +20,11 @@ import org.springframework.util.StopWatch;
  *
  * <p>综合各来源页内容，通过 LLM 生成跨文档主题页，写入 llm-wiki/topics/。
  * 主题页建立来源页间的交叉引用网络，便于 LLM 导航问答时跨文档关联知识。</p>
+ *
+ * <p><b>缓存复用机制（与 Step 2 风格一致）</b>：主题页 frontmatter 写入 {@code source_fingerprint}
+ * 字段，值 = 全部来源页 SHA-256 排序拼接后再 SHA-256。非 rebuild 模式下，若现有主题页
+ * 的 {@code source_fingerprint} 与当前计算的指纹一致，跳过 LLM 调用直接复用现有文件。
+ * 任一来源页变化（PDF 替换、强制重编译）→ 指纹变化 → 主题页缓存自动失效。</p>
  *
  * <p>LLM 调用失败直接抛异常（不降级）。</p>
  */
@@ -53,14 +58,16 @@ public class TopicPageGenerateService {
      * 生成全部主题页。
      *
      * @param sourcePages 已编译的来源页列表。
+     * @param rebuild     是否强制重新生成（忽略 source_fingerprint 复用）。
      * @return 生成的主题页列表。
      */
-    public List<WikiPage> generateAll(List<WikiPage> sourcePages) {
+    public List<WikiPage> generateAll(List<WikiPage> sourcePages, boolean rebuild) {
         Path wikiDir = properties.getWikiDir().toAbsolutePath().normalize();
         Path topicsDir = wikiDir.resolve("topics");
         StopWatch stopWatch = new StopWatch("generate-topics");
         stopWatch.start();
-        log.info("开始生成主题页: topicCount={}, sourcePages={}", TOPICS.size(), sourcePages.size());
+        log.info("开始生成主题页: topicCount={}, sourcePages={}, rebuild={}",
+                TOPICS.size(), sourcePages.size(), rebuild);
 
         // 确保 topics 目录存在。
         try {
@@ -69,9 +76,13 @@ public class TopicPageGenerateService {
             throw new IllegalStateException("创建 topics 目录失败: " + topicsDir, ex);
         }
 
+        // 计算来源页指纹（所有主题页共享同一指纹，作为缓存键）。
+        String fingerprint = computeSourceFingerprint(sourcePages);
+        log.info("主题页来源指纹: fingerprint={}, sourcePages={}", fingerprint, sourcePages.size());
+
         List<WikiPage> topicPages = new ArrayList<>();
         for (TopicSpec topic : TOPICS) {
-            WikiPage page = generateOne(topic, sourcePages, wikiDir);
+            WikiPage page = generateOne(topic, sourcePages, wikiDir, rebuild, fingerprint);
             topicPages.add(page);
         }
 
@@ -82,18 +93,43 @@ public class TopicPageGenerateService {
     }
 
     /**
-     * 生成单个主题页。
+     * 生成单个主题页（带缓存复用）。
+     *
+     * <p>非 rebuild 模式下，若现有主题页 frontmatter 的 source_fingerprint 与当前指纹一致，
+     * 跳过 LLM 调用直接复用现有文件。</p>
      */
-    private WikiPage generateOne(TopicSpec topic, List<WikiPage> sourcePages, Path wikiDir) {
+    private WikiPage generateOne(TopicSpec topic, List<WikiPage> sourcePages, Path wikiDir,
+                                  boolean rebuild, String fingerprint) {
         StopWatch stopWatch = new StopWatch("topic-" + topic.slug());
         stopWatch.start();
 
         String slug = topic.slug();
-        String markdown = generateTopicPageByLlm(topic, sourcePages);
-        markdown = ensureTopicFrontmatter(markdown, topic);
-
         Path relativePath = Path.of("topics", slug + ".md");
         Path absolutePath = wikiDir.resolve(relativePath);
+
+        // 缓存复用：非 rebuild 时比对 frontmatter 的 source_fingerprint。
+        if (!rebuild && Files.exists(absolutePath)) {
+            try {
+                String existingContent = Files.readString(absolutePath);
+                String existingFingerprint = MarkdownUtils.sourceFingerprint(existingContent);
+                if (fingerprint.equals(existingFingerprint)) {
+                    stopWatch.stop();
+                    log.info("主题页来源指纹一致，跳过 LLM 生成: topic={}, fingerprint={}",
+                            topic.title(), fingerprint);
+                    return new WikiPage("topics/" + slug, topic.title(), "topics",
+                            relativePath, absolutePath, existingContent, null, null);
+                }
+                log.info("主题页来源指纹变化，将重新生成: topic={}, old={}, new={}",
+                        topic.title(), existingFingerprint, fingerprint);
+            } catch (IOException ex) {
+                log.warn("读取现有主题页失败，将重新生成: file={}, error={}",
+                        absolutePath, ex.getMessage());
+            }
+        }
+
+        // LLM 生成。
+        String markdown = generateTopicPageByLlm(topic, sourcePages);
+        markdown = ensureTopicFrontmatter(markdown, topic, fingerprint);
         writeFile(absolutePath, markdown);
 
         stopWatch.stop();
@@ -101,6 +137,24 @@ public class TopicPageGenerateService {
                 topic.title(), markdown.length(), stopWatch.getTotalTimeMillis());
         return new WikiPage("topics/" + slug, topic.title(), "topics",
                 relativePath, absolutePath, markdown, null, null);
+    }
+
+    /**
+     * 计算来源页指纹：所有来源页 frontmatter source_sha256 排序后拼接再 SHA-256。
+     *
+     * <p>设计依据：任一来源页变化（PDF 替换/重编译导致 source_sha256 变化）→ 指纹变化 → 主题页缓存失效；
+     * 来源页无变化 → 指纹稳定 → 跳过 LLM 重新生成。排序保证来源页顺序不影响指纹。</p>
+     */
+    private String computeSourceFingerprint(List<WikiPage> sourcePages) {
+        List<String> shas = new ArrayList<>();
+        for (WikiPage page : sourcePages) {
+            String sha = MarkdownUtils.sourceFileSha256(page.content());
+            if (sha != null && !sha.isBlank()) {
+                shas.add(sha);
+            }
+        }
+        shas.sort(String::compareTo);
+        return HashUtils.sha256(String.join("|", shas));
     }
 
     /**
@@ -150,19 +204,30 @@ public class TopicPageGenerateService {
     }
 
     /**
-     * 确保主题页包含合法 frontmatter。
+     * 确保主题页包含合法 frontmatter（含 source_fingerprint 字段，用于缓存复用）。
      */
-    private String ensureTopicFrontmatter(String markdown, TopicSpec topic) {
+    private String ensureTopicFrontmatter(String markdown, TopicSpec topic, String fingerprint) {
         if (markdown == null) {
             markdown = "";
         }
         if (markdown.startsWith("---")) {
+            // 已有 frontmatter：补齐 source_fingerprint 字段（缺失时追加）。
+            String existingFp = MarkdownUtils.sourceFingerprint(markdown);
+            if (existingFp == null) {
+                // frontmatter 末尾插入 source_fingerprint。
+                int end = markdown.indexOf("\n---", 3);
+                if (end >= 0) {
+                    String fpLine = "source_fingerprint: " + MarkdownUtils.yamlString(fingerprint) + "\n";
+                    return markdown.substring(0, end + 1) + fpLine + markdown.substring(end + 1);
+                }
+            }
             return markdown;
         }
         return "---\n"
                 + "title: " + MarkdownUtils.yamlString(topic.title()) + "\n"
                 + "summary: \"" + topic.description() + "\"\n"
                 + "category: \"topics\"\n"
+                + "source_fingerprint: " + MarkdownUtils.yamlString(fingerprint) + "\n"
                 + "---\n\n" + markdown;
     }
 

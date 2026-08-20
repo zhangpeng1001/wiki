@@ -167,8 +167,9 @@ async function runStep(step) {
     url = '/api/wiki/ingest/compile-sources?rebuild=' + rebuild;
     loadingText = 'LLM 编译来源页中...';
   } else if (step === 3) {
-    url = '/api/wiki/ingest/generate-topics';
-    loadingText = 'LLM 生成主题页中...';
+    const rebuild = document.getElementById('s3-rebuild').checked;
+    url = '/api/wiki/ingest/generate-topics?rebuild=' + rebuild;
+    loadingText = rebuild ? 'LLM 强制重新生成主题页中...' : 'LLM 生成主题页中（命中指纹则跳过）...';
   } else if (step === 4) {
     url = '/api/wiki/ingest/generate-index';
     loadingText = '生成 INDEX/AGENTS/log 中...';

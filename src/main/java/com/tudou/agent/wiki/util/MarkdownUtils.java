@@ -16,6 +16,8 @@ public final class MarkdownUtils {
     private static final Pattern SUMMARY_PATTERN = Pattern.compile("(?m)^summary:\\s*[\"']?(.+?)[\"']?\\s*$");
     private static final Pattern PART_PATTERN = Pattern.compile("(?m)^part_number:\\s*(\\d+)\\s*$");
     private static final Pattern SOURCE_PATTERN = Pattern.compile("(?m)^source_file:\\s*[\"']?(.+?)[\"']?\\s*$");
+    private static final Pattern SOURCE_SHA256_PATTERN = Pattern.compile("(?m)^source_sha256:\\s*[\"']?(.+?)[\"']?\\s*$");
+    private static final Pattern SOURCE_FINGERPRINT_PATTERN = Pattern.compile("(?m)^source_fingerprint:\\s*[\"']?(.+?)[\"']?\\s*$");
 
     private MarkdownUtils() {
     }
@@ -53,6 +55,22 @@ public final class MarkdownUtils {
      */
     public static String sourceFile(String markdown) {
         Matcher matcher = SOURCE_PATTERN.matcher(markdown == null ? "" : markdown);
+        return matcher.find() ? matcher.group(1).trim() : null;
+    }
+
+    /**
+     * 提取 frontmatter 中的 source_sha256 字段（来源页用，标识单一 PDF 的 SHA-256）。
+     */
+    public static String sourceFileSha256(String markdown) {
+        Matcher matcher = SOURCE_SHA256_PATTERN.matcher(markdown == null ? "" : markdown);
+        return matcher.find() ? matcher.group(1).trim() : null;
+    }
+
+    /**
+     * 提取 frontmatter 中的 source_fingerprint 字段（主题页用，标识全部来源页的组合指纹）。
+     */
+    public static String sourceFingerprint(String markdown) {
+        Matcher matcher = SOURCE_FINGERPRINT_PATTERN.matcher(markdown == null ? "" : markdown);
         return matcher.find() ? matcher.group(1).trim() : null;
     }
 

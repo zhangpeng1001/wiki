@@ -109,7 +109,7 @@ public class WikiIngestOrchestratorService {
         // ============ Step 3: 主题页生成（LLM 综合各来源页）============
         List<WikiPage> topicPages;
         try {
-            topicPages = topicPageGenerateService.generateAll(sourcePages);
+            topicPages = topicPageGenerateService.generateAll(sourcePages, rebuild);
             wikiPageCount += topicPages.size();
             steps.add(new IngestStepResult(
                     "generate-topics", "ok",

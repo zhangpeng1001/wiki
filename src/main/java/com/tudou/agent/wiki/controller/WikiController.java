@@ -136,16 +136,17 @@ public class WikiController {
     /**
      * Step 3: LLM 生成主题页。
      *
+     * @param rebuild 是否强制重新生成（忽略 source_fingerprint 复用，重新调用 LLM）。
      * @return 主题页生成结果。
      */
     @PostMapping("/ingest/generate-topics")
-    public IngestStepResult generateTopics() {
-        log.info("/api/wiki/ingest/generate-topics");
+    public IngestStepResult generateTopics(@RequestParam(defaultValue = "false") boolean rebuild) {
+        log.info("/api/wiki/ingest/generate-topics: rebuild={}", rebuild);
         try {
             // 复用 Step 2 的来源页（重新解析 + 重新编译，命中缓存）。
             PdfParseService.ParseAllResult parseResult = pdfParseService.parseAll(false);
             var sourcePages = sourcePageCompileService.compileAll(parseResult.documents(), false);
-            var topicPages = topicPageGenerateService.generateAll(sourcePages);
+            var topicPages = topicPageGenerateService.generateAll(sourcePages, rebuild);
             IngestStepResult stepResult = new IngestStepResult(
                     "generate-topics", "ok",
                     String.format("生成 %d 个主题页", topicPages.size()),
@@ -168,10 +169,10 @@ public class WikiController {
     public IngestStepResult generateIndex() {
         log.info("/api/wiki/ingest/generate-index");
         try {
-            // 复用前 3 步结果（命中缓存）。
+            // 复用前 3 步结果（命中缓存）；Step 3 传 rebuild=false 让其复用 source_fingerprint。
             PdfParseService.ParseAllResult parseResult = pdfParseService.parseAll(false);
             var sourcePages = sourcePageCompileService.compileAll(parseResult.documents(), false);
-            var topicPages = topicPageGenerateService.generateAll(sourcePages);
+            var topicPages = topicPageGenerateService.generateAll(sourcePages, false);
             int indexFiles = wikiIndexGenerateService.generateAll(
                     parseResult.documents(), sourcePages, topicPages);
             IngestStepResult stepResult = new IngestStepResult(

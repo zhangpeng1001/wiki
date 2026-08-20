@@ -38,7 +38,7 @@ quality:
     knowledge-base-id: ${QUALITY_KB_ID:quality_llm_wiki}
     auto-ingest-on-startup: ${QUALITY_AUTO_INGEST:false}
     # LLM 单次调用超时（秒）；超时后触发重试，重试耗尽直接抛异常返回错误（不降级）。
-    llm-call-timeout-seconds: ${QUALITY_LLM_CALL_TIMEOUT:60}
+#    llm-call-timeout-seconds: ${QUALITY_LLM_CALL_TIMEOUT:60}
     # LLM 最大重试次数（0 表示只尝试 1 次，不重试）。
     llm-max-retries: ${QUALITY_LLM_MAX_RETRIES:1}
     llm-retry-backoff-ms: ${QUALITY_LLM_RETRY_BACKOFF_MS:3000}
@@ -46,6 +46,6 @@ quality:
     openai-connect-timeout-seconds: ${QUALITY_OPENAI_CONNECT_TIMEOUT:10}
     openai-read-timeout-seconds: ${QUALITY_OPENAI_READ_TIMEOUT:50}
     # 单份 PDF 喂给 LLM 的最大字符数（每块），超过该值按页切分后分别编译再合并。
-    llm-chunk-size: ${QUALITY_LLM_CHUNK_SIZE:12000}
+#    llm-chunk-size: ${QUALITY_LLM_CHUNK_SIZE:12000}
     # 是否并行编译来源页（基于 Java 21 虚拟线程）。
     parallel-source-page-enabled: ${QUALITY_PARALLEL_SOURCE_PAGE:true}

@@ -44,7 +44,7 @@ public class QualityWikiProperties {
     /**
      * LLM 单次调用超时时间（秒）。超时后会触发重试，重试耗尽直接抛异常（不降级）。
      */
-    private int llmCallTimeoutSeconds = 180;
+    private int llmCallTimeoutSeconds = 60 * 10;
 
     /**
      * LLM 调用失败后的最大重试次数。0 表示不重试，直接抛异常。

@@ -2,6 +2,7 @@ package com.tudou.agent.wiki.util;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -37,6 +38,24 @@ public final class HashUtils {
             return toHex(digest.digest());
         } catch (NoSuchAlgorithmException | IOException ex) {
             throw new IllegalStateException("计算文件 SHA-256 失败: " + path, ex);
+        }
+    }
+
+    /**
+     * 计算字符串 SHA-256。
+     *
+     * <p>用于把多个来源页的 SHA-256 拼接后生成主题页指纹，作为主题页缓存复用键。</p>
+     *
+     * @param text 待哈希的字符串。
+     * @return 十六进制小写哈希；text 为 null 时返回空串的哈希。
+     */
+    public static String sha256(String text) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = text == null ? new byte[0] : text.getBytes(StandardCharsets.UTF_8);
+            return toHex(digest.digest(bytes));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("计算字符串 SHA-256 失败: " + text, ex);
         }
     }
 

@@ -139,8 +139,9 @@
                 <span class="step-endpoint">POST /api/wiki/ingest/generate-topics</span>
                 <span class="step-status muted">未执行</span>
               </div>
-              <div class="step-desc">LLM 基于来源页抽取跨部分主题（如坐标基准、质量要求等），生成主题页并建立反向链接。</div>
+              <div class="step-desc">LLM 基于来源页抽取跨部分主题（如坐标基准、质量要求等），生成主题页并建立反向链接。来源页未变化时通过 source_fingerprint 复用现有主题页，跳过 LLM 调用。</div>
               <div class="form-row">
+                <label class="inline-label"><input id="s3-rebuild" type="checkbox" /> 强制重新生成</label>
                 <button class="btn btn-primary btn-sm" onclick="runStep(3)">执行 Step 3</button>
               </div>
               <div class="step-result"></div>
