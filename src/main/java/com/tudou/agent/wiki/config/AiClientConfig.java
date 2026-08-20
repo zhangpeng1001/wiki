@@ -1,17 +1,16 @@
 package com.tudou.agent.wiki.config;
 
-import java.net.http.HttpClient;
 import java.time.Duration;
 
+import com.openai.core.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.openai.http.okhttp.OpenAiHttpClientBuilderCustomizer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
-import org.springframework.web.client.RestClient;
 
 /**
  * AI 客户端配置。
@@ -20,9 +19,9 @@ import org.springframework.web.client.RestClient;
  * 本配置把底层模型包装成更适合业务使用的 {@link ChatClient}，让后续服务可以使用 fluent API
  * 构造 system/user prompt、流式输出和结构化输出。</p>
  *
- * <p>同时通过 {@link RestClient.Builder} Bean 为 Spring AI 的 OpenAI HTTP 客户端设置连接和读超时，
- * 避免 LLM 网关响应缓慢时 HTTP 调用长时间阻塞（{@code Future.get} 超时只放弃等待结果，
- * 不会中断底层 HTTP 线程）。Spring AI 自动配置会优先使用容器中已有的 {@code RestClient.Builder}。</p>
+ * <p>同时通过 {@link OpenAiHttpClientBuilderCustomizer} 定制 Spring AI 2.0 实际使用的
+ * {@code SpringAiOpenAiHttpClient}（底层为 OkHttp + openai-java SDK）超时参数。
+ * 这样可以避免出现“业务层已放宽超时，但 SDK 仍按默认 60 秒请求超时 + 默认重试”导致的误判。</p>
  */
 @Configuration
 public class AiClientConfig {
@@ -42,28 +41,33 @@ public class AiClientConfig {
     }
 
     /**
-     * 为 Spring AI 的 OpenAI HTTP 客户端设置连接和读超时。
+     * 为 Spring AI 2.0 的 OpenAI HTTP 客户端设置连接/读/写/整请求超时。
      *
-     * <p>Spring AI 的 RestClient 默认无读超时或超时很长，导致 LLM 网关响应缓慢时
-     * HTTP 调用长时间阻塞。此 Bean 使用 {@link JdkClientHttpRequestFactory}（Java 21 HttpClient）
-     * 设置超时，Spring AI 自动配置会复用容器中的 {@code RestClient.Builder}。</p>
+     * <p>重要背景：当前项目使用的是 Spring AI 2.0 的 OpenAI Starter，实际发请求的是
+     * {@code SpringAiOpenAiHttpClient -> okhttp3.OkHttpClient}，而不是 {@code RestClient}。
+     * 因此这里必须走 {@link OpenAiHttpClientBuilderCustomizer} 才能让超时真正作用到线上请求链路。</p>
      *
      * @param connectTimeoutSeconds 连接超时（秒），默认 10。
-     * @param readTimeoutSeconds    读超时（秒），默认 50。应小于 {@code quality.wiki.llm-call-timeout-seconds}，
-     *                              确保 HTTP 层先超时、应用层重试逻辑能正常工作。
-     * @return 预配置超时的 RestClient.Builder。
+     * @param readTimeoutSeconds    读超时（秒），同时也作为写超时与整请求超时，默认 50。
+     *                              之所以统一设置，是因为 openai-java SDK 的 Timeout 会分别映射到
+     *                              connect/read/write/request 四类超时，若只设 request，其他项仍可能落回默认值。
+     * @return 可被 Spring AI OpenAI 自动配置识别的 HTTP 客户端定制器。
      */
     @Bean
-    public RestClient.Builder restClientBuilder(
+    public OpenAiHttpClientBuilderCustomizer openAiHttpClientBuilderCustomizer(
             @Value("${quality.wiki.openai-connect-timeout-seconds:10}") int connectTimeoutSeconds,
             @Value("${quality.wiki.openai-read-timeout-seconds:50}") int readTimeoutSeconds) {
-        log.info("配置 OpenAI HTTP 客户端超时: connectTimeoutSec={}, readTimeoutSec={}",
+        Duration connectTimeout = Duration.ofSeconds(connectTimeoutSeconds);
+        Duration ioTimeout = Duration.ofSeconds(readTimeoutSeconds);
+
+        log.info("配置 OpenAI SDK HTTP 客户端超时: connectTimeoutSec={}, ioTimeoutSec={}",
                 connectTimeoutSeconds, readTimeoutSeconds);
-        HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(connectTimeoutSeconds))
-                .build();
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
-        factory.setReadTimeout(Duration.ofSeconds(readTimeoutSeconds));
-        return RestClient.builder().requestFactory(factory);
+
+        return builder -> builder.timeout(Timeout.builder()
+                .connect(connectTimeout)
+                .read(ioTimeout)
+                .write(ioTimeout)
+                .request(ioTimeout)
+                .build());
     }
 }

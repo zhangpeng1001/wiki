@@ -10,6 +10,12 @@ spring:
       api-key: ${OPENAI_API_KEY:sk-yNwO9JAJvbg1qNBDXnzKr7KdkxiqozsvEFHV3YX1kKPECFgi}
       # base-url 只到 /v1，Spring AI 会自动拼接 /chat/completions 和 /embeddings
       base-url: ${OPENAI_API_BASE:https://ai2-api.i-tudou.com/v1}
+      # Spring AI 2.0 / openai-java SDK 自身的请求超时。
+      # 这里才是 chat.completions 真正生效的客户端超时，默认值若不显式覆盖是 60s。
+      timeout: ${OPENAI_TIMEOUT:600s}
+      # SDK 内建重试。默认值是 3，会与业务层 LlmCallService 的重试叠加，导致一次“业务 attempt”内部又隐式重试多次。
+      # 这里默认设为 0，把重试职责收敛到业务层统一管理，便于日志排查与耗时预期稳定。
+      max-retries: ${OPENAI_MAX_RETRIES:0}
       chat:
         model: ${OPENAI_CHAT_MODEL:gpt-5.4}
         temperature: ${OPENAI_CHAT_TEMPERATURE:0.1}
@@ -42,10 +48,11 @@ quality:
     # LLM 最大重试次数（0 表示只尝试 1 次，不重试）。
     llm-max-retries: ${QUALITY_LLM_MAX_RETRIES:1}
     llm-retry-backoff-ms: ${QUALITY_LLM_RETRY_BACKOFF_MS:3000}
-    # OpenAI HTTP 客户端超时（秒）；应小于 llm-call-timeout-seconds，确保 HTTP 层先超时。
+    # OpenAI HTTP 客户端超时（秒）；AiClientConfig 会把它们映射到 Spring AI 2.0 实际使用的
+    # okhttp/openai-java 客户端 connect/read/write/request 超时，而不是旧版 RestClient。
     openai-connect-timeout-seconds: ${QUALITY_OPENAI_CONNECT_TIMEOUT:10}
-    openai-read-timeout-seconds: ${QUALITY_OPENAI_READ_TIMEOUT:50}
+    openai-read-timeout-seconds: ${QUALITY_OPENAI_READ_TIMEOUT:600}
     # 单份 PDF 喂给 LLM 的最大字符数（每块），超过该值按页切分后分别编译再合并。
 #    llm-chunk-size: ${QUALITY_LLM_CHUNK_SIZE:12000}
     # 是否并行编译来源页（基于 Java 21 虚拟线程）。
-    parallel-source-page-enabled: ${QUALITY_PARALLEL_SOURCE_PAGE:true}
+    parallel-source-page-enabled: ${QUALITY_PARALLEL_SOURCE_PAGE:false}
